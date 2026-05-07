@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Optimizador IO | Plataforma Genérica</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+    <div class="app-layout">
+        <!-- Sidebar Navigation -->
+        <nav class="sidebar glass-panel" id="sidebar">
+            <div class="brand">
+                <div class="logo">IO</div>
+                <h1 class="sidebar-title">Solver Pro</h1>
+                <button id="toggle-sidebar" class="toggle-btn" title="Contraer Menú">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="3" y1="12" x2="21" y2="12"></line>
+                        <line x1="3" y1="6" x2="21" y2="6"></line>
+                        <line x1="3" y1="18" x2="21" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <ul class="nav-links">
+                <li class="active"><a href="#"><span class="icon">📈</span> <span class="link-text">Programación Lineal</span></a></li>
+                <li><a href="#"><span class="icon">🕸️</span> <span class="link-text">Redes (Grafos)</span></a></li>
+                <li><a href="#"><span class="icon">📦</span> <span class="link-text">Gestión de Inventario</span></a></li>
+            </ul>
+        </nav>
+
+        <!-- Main Content Area -->
+        <main class="main-content">
+            <header class="top-bar glass-panel">
+                <h2>Módulo de Programación Lineal <span class="badge">Modelo Genérico 2D</span></h2>
+                <div class="status-indicator">
+                    <span class="dot active"></span> Backend Conectado
+                </div>
+            </header>
+
+            <!-- Bento Grid Layout -->
+            <div class="bento-grid">
+                
+                <!-- AI Assistant Panel -->
+                <div class="bento-card ai-panel glass-panel">
+                    <div class="card-header">
+                        <h3><span class="icon">🤖</span> AI Asistente (Contexto)</h3>
+                    </div>
+                    <div class="ai-input-group">
+                        <textarea id="ai-prompt" placeholder="Ej: Redacta un problema donde buscamos maximizar las ganancias produciendo mesas (x1) y sillas (x2)..."></textarea>
+                        <button id="btn-ai" class="btn-primary">Generar desde Texto</button>
+                    </div>
+                    <div id="ai-skeleton" class="skeleton-container hidden">
+                        <div class="skeleton text-line"></div>
+                        <div class="skeleton text-line short"></div>
+                    </div>
+                </div>
+
+                <!-- Parameters Control Panel (Dynamic) -->
+                <div class="bento-card params-panel glass-panel">
+                    <div class="card-header">
+                        <h3><span class="icon">⚙️</span> Definición del Modelo</h3>
+                    </div>
+                    <div class="params-list">
+                        
+                        <!-- Objective Function -->
+                        <div class="model-section">
+                            <h4>Función Objetivo (Z)</h4>
+                            <div class="objective-row">
+                                <select id="opt-type" class="glass-select">
+                                    <option value="max">Maximizar</option>
+                                    <option value="min">Minimizar</option>
+                                </select>
+                                <div class="equation-row">
+                                    <span>Z =</span>
+                                    <input type="number" id="obj-c1" value="0" class="glass-input small"> <span>X₁</span>
+                                    <span>+</span>
+                                    <input type="number" id="obj-c2" value="0" class="glass-input small"> <span>X₂</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <hr class="divider">
+
+                        <!-- Constraints -->
+                        <div class="model-section">
+                            <h4>Restricciones (Sujeto a)</h4>
+                            <div id="constraints-container" class="constraints-list">
+                                <!-- Dynamic constraints will go here -->
+                            </div>
+                            <button id="btn-add-constraint" class="btn-secondary mt-10">+ Añadir Restricción</button>
+                        </div>
+                        
+                        <button id="btn-solve" class="btn-primary mt-20">Resolver Modelo</button>
+                    </div>
+                </div>
+
+                <!-- Chart Panel -->
+                <div class="bento-card chart-panel glass-panel">
+                    <div class="card-header">
+                        <h3><span class="icon">📊</span> Región Factible Gráfica</h3>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="lpChart"></canvas>
+                    </div>
+                </div>
+
+                <!-- Optimal Results Panel -->
+                <div class="bento-card results-panel glass-panel">
+                    <div class="card-header">
+                        <h3><span class="icon">🎯</span> Solución Óptima</h3>
+                    </div>
+                    <div class="results-content">
+                        <div class="result-box main-result">
+                            <span class="label">Valor de Z</span>
+                            <span class="value mono highlight" id="opt-z">Esperando...</span>
+                        </div>
+                        <div class="result-grid">
+                            <div class="result-box">
+                                <span class="label">Variable X₁</span>
+                                <span class="value mono" id="opt-x1">--</span>
+                            </div>
+                            <div class="result-box">
+                                <span class="label">Variable X₂</span>
+                                <span class="value mono" id="opt-x2">--</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

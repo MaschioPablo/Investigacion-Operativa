@@ -1,0 +1,17 @@
+{
+  "name": "tp-indu-tech-backend",
+  "version": "1.0.0",
+  "description": "Backend para los cálculos de IO",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "groq-sdk": "^1.1.2",
+    "javascript-lp-solver": "^1.0.3"
+  }
+}
