@@ -1,4 +1,5 @@
 import Chart from 'chart.js/auto';
+import { NetworkApp } from './networks';
 
 interface Constraint {
     id: string;
@@ -28,9 +29,48 @@ class OptimizerApp {
     constructor() {
         this.initEventListeners();
         this.initChart();
+        this.initNavigation();
         // Add a couple of empty constraints by default
         this.addConstraint(1, 0, 'max', 0);
         this.addConstraint(0, 1, 'max', 0);
+    }
+
+    private initNavigation() {
+        const navLp = document.getElementById('nav-lp');
+        const navNetworks = document.getElementById('nav-networks');
+        const navInventory = document.getElementById('nav-inventory');
+        
+        const moduleLp = document.getElementById('module-lp');
+        const moduleNetworks = document.getElementById('module-networks');
+        const moduleTitle = document.getElementById('module-title');
+
+        const setActive = (activeNav: HTMLElement, activeModule: HTMLElement, title: string) => {
+            // Reset nav
+            [navLp, navNetworks, navInventory].forEach(n => n?.classList.remove('active'));
+            activeNav.classList.add('active');
+            
+            // Reset modules
+            [moduleLp, moduleNetworks].forEach(m => m?.classList.add('hidden'));
+            activeModule.classList.remove('hidden');
+
+            if (moduleTitle) moduleTitle.innerHTML = title;
+        };
+
+        navLp?.addEventListener('click', (e) => {
+            e.preventDefault();
+            if(moduleLp) setActive(navLp, moduleLp, 'Módulo de Programación Lineal <span class="badge">Modelo Genérico 2D</span>');
+        });
+
+        navNetworks?.addEventListener('click', (e) => {
+            e.preventDefault();
+            if(moduleNetworks) {
+                setActive(navNetworks, moduleNetworks, 'Módulo de Redes <span class="badge">Grafos y Algoritmos</span>');
+                // Let the browser paint, then render the network
+                setTimeout(() => {
+                    if (window.networkApp) window.networkApp.render();
+                }, 50);
+            }
+        });
     }
 
     private initEventListeners() {
@@ -321,3 +361,9 @@ class OptimizerApp {
 }
 
 new OptimizerApp();
+
+// Expose to window to avoid circular dependencies
+declare global {
+    interface Window { networkApp: NetworkApp; }
+}
+window.networkApp = new NetworkApp();

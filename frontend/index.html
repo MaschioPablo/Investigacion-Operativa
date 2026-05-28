@@ -25,23 +25,25 @@
                 </button>
             </div>
             <ul class="nav-links">
-                <li class="active"><a href="#"><span class="icon">📈</span> <span class="link-text">Programación Lineal</span></a></li>
-                <li><a href="#"><span class="icon">🕸️</span> <span class="link-text">Redes (Grafos)</span></a></li>
-                <li><a href="#"><span class="icon">📦</span> <span class="link-text">Gestión de Inventario</span></a></li>
+                <li class="active" id="nav-lp"><a href="#lp"><span class="icon">📈</span> <span class="link-text">Programación Lineal</span></a></li>
+                <li id="nav-networks"><a href="#networks"><span class="icon">🕸️</span> <span class="link-text">Redes (Grafos)</span></a></li>
+                <li id="nav-inventory"><a href="#inventory"><span class="icon">📦</span> <span class="link-text">Gestión de Inventario</span></a></li>
             </ul>
         </nav>
 
         <!-- Main Content Area -->
         <main class="main-content">
             <header class="top-bar glass-panel">
-                <h2>Módulo de Programación Lineal <span class="badge">Modelo Genérico 2D</span></h2>
+                <h2 id="module-title">Módulo de Programación Lineal <span class="badge">Modelo Genérico 2D</span></h2>
                 <div class="status-indicator">
                     <span class="dot active"></span> Backend Conectado
                 </div>
             </header>
 
-            <!-- Bento Grid Layout -->
-            <div class="bento-grid">
+            <!-- MODULE: Linear Programming -->
+            <div id="module-lp" class="module-container active">
+                <!-- Bento Grid Layout -->
+                <div class="bento-grid">
                 
                 <!-- AI Assistant Panel -->
                 <div class="bento-card ai-panel glass-panel">
@@ -129,8 +131,101 @@
                         </div>
                     </div>
                 </div>
-
             </div>
+            </div> <!-- End of module-lp -->
+
+            <!-- MODULE: Networks -->
+            <div id="module-networks" class="module-container hidden">
+                <div class="networks-grid">
+                    
+                    <!-- Graph Controls Panel -->
+                    <div class="bento-card glass-panel" style="grid-column: 1; grid-row: 1 / span 2; overflow-y: auto;">
+                        <div class="card-header">
+                            <h3><span class="icon">⚙️</span> Definición del Grafo</h3>
+                        </div>
+                        <div class="params-list">
+                            <div class="model-section">
+                                <h4>Añadir Nodo</h4>
+                                <div class="equation-row">
+                                    <input type="text" id="node-id" placeholder="Nombre/ID (Ej: A)" class="glass-input small">
+                                    <button id="btn-add-node" class="btn-secondary">Añadir Nodo</button>
+                                </div>
+                            </div>
+                            <hr class="divider">
+                            <div class="model-section">
+                                <h4>Añadir Arista</h4>
+                                <div class="equation-row" style="flex-wrap: wrap; gap: 8px;">
+                                    <input type="text" id="edge-from" placeholder="Desde" class="glass-input small" style="width: 70px;">
+                                    <input type="text" id="edge-to" placeholder="Hacia" class="glass-input small" style="width: 70px;">
+                                    <input type="number" id="edge-weight" placeholder="Peso/Capa." class="glass-input small" style="width: 90px;" value="1">
+                                    <label class="checkbox-container">
+                                        <input type="checkbox" id="edge-directed">
+                                        <span class="checkmark"></span> Dirigido
+                                    </label>
+                                    <button id="btn-add-edge" class="btn-secondary">Añadir Arista</button>
+                                </div>
+                            </div>
+                            <hr class="divider">
+                            <div class="model-section">
+                                <h4>Algoritmo a Aplicar</h4>
+                                <select id="network-algorithm" class="glass-select" style="width: 100%; margin-bottom: 10px;">
+                                    <option value="prim">Árbol de Expansión Mínima (PRIM)</option>
+                                    <option value="kruskal">Árbol de Expansión Mínima (Kruskal)</option>
+                                    <option value="dijkstra">Ruta Más Corta (Dijkstra)</option>
+                                    <option value="ford-fulkerson">Flujo Máximo (Ford-Fulkerson)</option>
+                                    <option value="cpm">Camino Crítico (CPM)</option>
+                                    <option value="pert">Técnica de Revisión (PERT)</option>
+                                </select>
+                                <div id="dijkstra-params" class="hidden equation-row" style="margin-bottom: 10px;">
+                                    <input type="text" id="dijkstra-source" placeholder="Origen" class="glass-input small">
+                                    <input type="text" id="dijkstra-target" placeholder="Destino (Opcional)" class="glass-input small">
+                                </div>
+                                <div id="flow-params" class="hidden equation-row" style="margin-bottom: 10px;">
+                                    <input type="text" id="flow-source" placeholder="Fuente" class="glass-input small">
+                                    <input type="text" id="flow-sink" placeholder="Sumidero" class="glass-input small">
+                                </div>
+                                <button id="btn-solve-network" class="btn-primary" style="width: 100%; margin-bottom: 20px;">Resolver Grafo</button>
+                                <!-- Spacer for flexbox scrolling bug -->
+                                <div style="height: 10px;"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Network Visualization Panel -->
+                    <div class="bento-card glass-panel" style="grid-column: 2; grid-row: 2; display: flex; flex-direction: column;">
+                        <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                            <h3><span class="icon">🕸️</span> Visualización de Red</h3>
+                            <button id="btn-clear-network" class="icon-btn" title="Reiniciar Grafo">
+                                <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                                    <polyline points="23 4 23 10 17 10"></polyline>
+                                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                                </svg>
+                            </button>
+                        </div>
+                        <div class="chart-container" style="position: relative; width: 100%; height: 400px;">
+                            <div id="network-canvas" style="width: 100%; height: 400px; border-radius: 8px; background: rgba(0,0,0,0.2);"></div>
+                        </div>
+                    </div>
+
+                    <!-- Network Results Panel -->
+                    <div class="bento-card glass-panel" style="grid-column: 2; grid-row: 1;">
+                        <div class="card-header">
+                            <h3><span class="icon">🎯</span> Resultados del Algoritmo</h3>
+                        </div>
+                        <div class="results-content">
+                            <div class="result-box main-result" style="width: 100%;">
+                                <span class="label" id="net-result-title">Resultado</span>
+                                <span class="value mono highlight" id="net-result-value" style="font-size: 1.5rem; text-align: left;">Esperando...</span>
+                            </div>
+                            <div id="net-result-details" style="color: #9ca3af; margin-top: 15px; font-family: 'Roboto Mono', monospace; white-space: pre-wrap; font-size: 0.9rem;">
+                                <!-- Detailed path / steps will go here -->
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
         </main>
     </div>
     <script type="module" src="/src/main.ts"></script>

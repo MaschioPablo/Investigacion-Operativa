@@ -215,6 +215,26 @@ body {
   box-shadow: 0 0 12px var(--success);
 }
 
+.module-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 600px;
+  width: 100%;
+  height: 100%;
+}
+
+.networks-grid {
+  display: grid;
+  grid-template-columns: 350px 1fr;
+  grid-template-rows: auto 1fr;
+  gap: 24px;
+  flex: 1;
+  min-height: 600px;
+  width: 100%;
+  height: 100%;
+}
+
 /* Bento Grid Layout */
 .bento-grid {
   display: grid;
@@ -302,6 +322,26 @@ textarea::placeholder {
   transform: translateY(0);
 }
 
+.icon-btn {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-muted);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.icon-btn:hover {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #ef4444;
+  transform: rotate(-30deg);
+}
+
 /* Skeletons */
 .skeleton-container {
   display: flex;
@@ -315,13 +355,14 @@ textarea::placeholder {
   animation: loading 1.5s infinite;
   border-radius: 6px;
 }
-.text-line { height: 16px; width: 100%; }
-.text-line.short { width: 60%; }
 @keyframes loading {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
-.hidden { display: none; }
+
+.hidden { 
+  display: none !important; 
+}
 
 /* Params Panel */
 .params-list {
@@ -360,6 +401,7 @@ textarea::placeholder {
 /* Custom Slider */
 .industrial-slider {
   -webkit-appearance: none;
+  appearance: none;
   width: 100%;
   height: 6px;
   background: rgba(255, 255, 255, 0.1);
@@ -540,3 +582,21 @@ textarea::placeholder {
 }
 .mt-10 { margin-top: 10px; }
 .mt-20 { margin-top: 20px; }
+
+/* Checkbox */
+.checkbox-container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  color: var(--text-main);
+  user-select: none;
+}
+.checkbox-container input {
+  cursor: pointer;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
