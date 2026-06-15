@@ -46,6 +46,262 @@ app.use(express.json());
  *   ]
  * }
  */
+function getSensitivityReport(model) {
+  const baseResult = solver.Solve(model);
+  if (!baseResult.feasible) return null;
+
+  const optimizeType = model.opType || 'max';
+  const variables = Object.keys(model.variables);
+  const constraints = Object.keys(model.constraints);
+  
+  const Z_base = baseResult.result !== undefined ? baseResult.result : (baseResult.Z || 0);
+  
+  // Base variable values
+  const varValues = {};
+  variables.forEach(v => {
+    varValues[v] = baseResult[v] || 0;
+  });
+
+  const sensitivity = {
+    objectiveValue: Z_base,
+    variables: [],
+    constraints: []
+  };
+
+  // 1. Calculate Slack/Surplus and Dual Prices for each constraint
+  constraints.forEach(c => {
+    const constraintDef = model.constraints[c];
+    let operator = '';
+    let rhs = 0;
+    if (constraintDef.max !== undefined) {
+      operator = '<=';
+      rhs = constraintDef.max;
+    } else if (constraintDef.min !== undefined) {
+      operator = '>=';
+      rhs = constraintDef.min;
+    } else if (constraintDef.equal !== undefined) {
+      operator = '=';
+      rhs = constraintDef.equal;
+    }
+
+    let lhs = 0;
+    variables.forEach(v => {
+      const coef = model.variables[v][c] || 0;
+      lhs += coef * (varValues[v] || 0);
+    });
+
+    let slackOrSurplus = 0;
+    if (operator === '<=') {
+      slackOrSurplus = rhs - lhs;
+    } else if (operator === '>=') {
+      slackOrSurplus = lhs - rhs;
+    } else if (operator === '=') {
+      slackOrSurplus = 0;
+    }
+
+    if (Math.abs(slackOrSurplus) < 1e-5) slackOrSurplus = 0;
+
+    const delta = 1e-4 * (Math.abs(rhs) || 1);
+    const perturbedModel = JSON.parse(JSON.stringify(model));
+    if (operator === '<=') perturbedModel.constraints[c].max = rhs + delta;
+    else if (operator === '>=') perturbedModel.constraints[c].min = rhs + delta;
+    else if (operator === '=') perturbedModel.constraints[c].equal = rhs + delta;
+
+    const perturbedResult = solver.Solve(perturbedModel);
+    let dualPrice = 0;
+    if (perturbedResult.feasible) {
+      const Z_pert = perturbedResult.result !== undefined ? perturbedResult.result : (perturbedResult.Z || 0);
+      dualPrice = (Z_pert - Z_base) / delta;
+      if (Math.abs(dualPrice) < 1e-3) dualPrice = 0;
+    }
+
+    const findRhsLimit = (direction) => {
+      let step = 1;
+      let lastValid = rhs;
+      let currentRhs = rhs;
+      
+      const maxIterations = 50;
+      let iter = 0;
+      while (iter < maxIterations) {
+        const testRhs = currentRhs + direction * step;
+        const testModel = JSON.parse(JSON.stringify(model));
+        if (operator === '<=') testModel.constraints[c].max = testRhs;
+        else if (operator === '>=') testModel.constraints[c].min = testRhs;
+        else if (operator === '=') testModel.constraints[c].equal = testRhs;
+        
+        const res = solver.Solve(testModel);
+        let isValid = false;
+        if (res.feasible) {
+          const Z_new = res.result !== undefined ? res.result : (res.Z || 0);
+          const expectedZ = Z_base + dualPrice * (testRhs - rhs);
+          if (Math.abs(Z_new - expectedZ) < 1e-2) {
+            isValid = true;
+          }
+        }
+        
+        if (isValid) {
+          lastValid = testRhs;
+          step *= 2;
+          if (step > 1e12) return direction > 0 ? Infinity : -Infinity;
+        } else {
+          let low = direction > 0 ? lastValid : testRhs;
+          let high = direction > 0 ? testRhs : lastValid;
+          for (let b = 0; b < 20; b++) {
+            const mid = (low + high) / 2;
+            const midModel = JSON.parse(JSON.stringify(model));
+            if (operator === '<=') midModel.constraints[c].max = mid;
+            else if (operator === '>=') midModel.constraints[c].min = mid;
+            else if (operator === '=') midModel.constraints[c].equal = mid;
+            
+            const midRes = solver.Solve(midModel);
+            let midValid = false;
+            if (midRes.feasible) {
+              const Z_mid = midRes.result !== undefined ? midRes.result : (midRes.Z || 0);
+              const expectedZ = Z_base + dualPrice * (mid - rhs);
+              if (Math.abs(Z_mid - expectedZ) < 1e-2) {
+                midValid = true;
+              }
+            }
+            if (midValid) {
+              if (direction > 0) low = mid;
+              else high = mid;
+            } else {
+              if (direction > 0) high = mid;
+              else low = mid;
+            }
+          }
+          return direction > 0 ? low : high;
+        }
+        iter++;
+      }
+      return lastValid;
+    };
+
+    const rhsMax = findRhsLimit(1);
+    const rhsMin = findRhsLimit(-1);
+    
+    const allowableIncreaseRhs = rhsMax === Infinity ? 'INFINITY' : (rhsMax - rhs);
+    const allowableDecreaseRhs = rhsMin === -Infinity ? 'INFINITY' : (rhs - rhsMin);
+
+    sensitivity.constraints.push({
+      name: c,
+      operator,
+      slackOrSurplus,
+      dualPrice,
+      currentRhs: rhs,
+      allowableIncrease: allowableIncreaseRhs,
+      allowableDecrease: allowableDecreaseRhs
+    });
+  });
+
+  // 2. Calculate Reduced Cost and Objective Coefficient Ranges for each variable
+  variables.forEach(v => {
+    const c_val = model.variables[v].Z || 0;
+    const value = varValues[v] || 0;
+
+    let sumDualCoef = 0;
+    sensitivity.constraints.forEach(cons => {
+      const coef = model.variables[v][cons.name] || 0;
+      sumDualCoef += cons.dualPrice * coef;
+    });
+
+    let reducedCost = 0;
+    if (optimizeType === 'max') {
+      reducedCost = sumDualCoef - c_val;
+    } else {
+      reducedCost = c_val - sumDualCoef;
+    }
+
+    if (Math.abs(reducedCost) < 1e-3) reducedCost = 0;
+    if (value > 1e-4) reducedCost = 0;
+
+    const findCoefLimit = (direction) => {
+      let step = 1;
+      let lastValid = c_val;
+      let currentCoef = c_val;
+      
+      const maxIterations = 50;
+      let iter = 0;
+      while (iter < maxIterations) {
+        const testCoef = currentCoef + direction * step;
+        const testModel = JSON.parse(JSON.stringify(model));
+        testModel.variables[v].Z = testCoef;
+        
+        const res = solver.Solve(testModel);
+        let isValid = false;
+        if (res.feasible) {
+          let sameSolution = true;
+          variables.forEach(varKey => {
+            const valNew = res[varKey] || 0;
+            const valOld = varValues[varKey] || 0;
+            if (Math.abs(valNew - valOld) > 1e-3) {
+              sameSolution = false;
+            }
+          });
+          if (sameSolution) {
+            isValid = true;
+          }
+        }
+        
+        if (isValid) {
+          lastValid = testCoef;
+          step *= 2;
+          if (step > 1e12) return direction > 0 ? Infinity : -Infinity;
+        } else {
+          let low = direction > 0 ? lastValid : testCoef;
+          let high = direction > 0 ? testCoef : lastValid;
+          for (let b = 0; b < 20; b++) {
+            const mid = (low + high) / 2;
+            const midModel = JSON.parse(JSON.stringify(model));
+            midModel.variables[v].Z = mid;
+            const midRes = solver.Solve(midModel);
+            
+            let midValid = false;
+            if (midRes.feasible) {
+              let sameSolution = true;
+              variables.forEach(varKey => {
+                const valNew = midRes[varKey] || 0;
+                const valOld = varValues[varKey] || 0;
+                if (Math.abs(valNew - valOld) > 1e-3) {
+                  sameSolution = false;
+                }
+              });
+              if (sameSolution) midValid = true;
+            }
+            if (midValid) {
+              if (direction > 0) low = mid;
+              else high = mid;
+            } else {
+              if (direction > 0) high = mid;
+              else low = mid;
+            }
+          }
+          return direction > 0 ? low : high;
+        }
+        iter++;
+      }
+      return lastValid;
+    };
+
+    const coefMax = findCoefLimit(1);
+    const coefMin = findCoefLimit(-1);
+
+    const allowableIncreaseCoef = coefMax === Infinity ? 'INFINITY' : (coefMax - c_val);
+    const allowableDecreaseCoef = coefMin === -Infinity ? 'INFINITY' : (c_val - coefMin);
+
+    sensitivity.variables.push({
+      name: v,
+      value,
+      reducedCost,
+      currentCoef: c_val,
+      allowableIncrease: allowableIncreaseCoef,
+      allowableDecrease: allowableDecreaseCoef
+    });
+  });
+
+  return sensitivity;
+}
+
 app.post('/api/optimize', async (req, res) => {
   try {
     const { optimizeType, variables, constraints } = req.body;
@@ -82,7 +338,7 @@ app.post('/api/optimize', async (req, res) => {
 
     // Construir restricciones dinámicamente
     constraints.forEach((constraint, index) => {
-      const constraintName = `R${index}`;
+      const constraintName = `R${index + 1}`; // R1, R2, etc. (1-indexed matching Row 2, 3, 4)
       
       // Mapear operador a formato de javascript-lp-solver
       let operator = constraint.operator;
@@ -123,6 +379,9 @@ app.post('/api/optimize', async (req, res) => {
       solutionData.variables[variable.id] = mathResult[variable.id] || 0;
     });
 
+    // Calcular reporte de sensibilidad
+    const sensitivityReport = getSensitivityReport(model);
+
     // Convertir resultado del solver a JSON para enviar a Groq
     const mathResultJson = JSON.stringify({
       optimizationType: optimizeType,
@@ -135,7 +394,16 @@ app.post('/api/optimize', async (req, res) => {
     let explanation = 'Solución óptima calculada correctamente.';
     try {
       // Prompt del sistema según especificación exacta
-      const systemPrompt = `Eres un consultor experto en Investigación Operativa. Analiza este resultado matemático de programación lineal (Z óptimo y variables). Redacta un solo párrafo claro y profesional explicando a la gerencia qué significan estos valores para el negocio. No uses formato Markdown, solo texto plano.`;
+      const systemPrompt = `Eres un Consultor Senior en Investigación Operativa. El usuario te proporcionará los datos de un modelo de Programación Lineal y su solución óptima. Tu tarea es redactar un informe exhaustivo, profundo y estructurado en formato Markdown, explicando absolutamente todo el desarrollo.
+Tu respuesta DEBE contener obligatoriamente estas 4 secciones:
+
+Lógica del Modelado: Explica cómo pensaste y estructuraste el problema. Por qué se eligió maximizar o minimizar y cuál es el objetivo real de negocio.
+
+Definición de Variables y Restricciones: Detalla qué significa exactamente cada variable en el mundo real y explica cada restricción (qué recurso limita y por qué).
+
+Resolución y Solución Óptima: Explica el paso a paso lógico que lleva al resultado. Qué vértices o caminos se evaluaron y por qué el resultado final es el mejor posible.
+
+Análisis de Sensibilidad (Precios Sombra): Esta es la parte más importante. Explica los Precios Sombra (Dual Prices) y las holguras (Slack/Surplus) con un enfoque de negocios. Dale al usuario ejemplos de sus márgenes de maniobra (ej: 'El recurso X se agotó, si consigues una unidad más, tu ganancia aumentará en $Y. El recurso Z tiene holgura, no gastes más dinero en él').`;
 
       // Enviar el JSON del resultado como user prompt
       const response = await groq.chat.completions.create({
@@ -143,9 +411,9 @@ app.post('/api/optimize', async (req, res) => {
           { role: 'system', content: systemPrompt },
           { role: 'user', content: mathResultJson }
         ],
-        model: 'llama-3.1-8b-instant',
+        model: 'llama-3.3-70b-versatile',
         temperature: 0.3,
-        max_tokens: 300
+        max_tokens: 1500
       });
 
       explanation = response.choices[0]?.message?.content || 'Solución óptima calculada correctamente.';
@@ -159,7 +427,8 @@ app.post('/api/optimize', async (req, res) => {
       success: true,
       data: {
         ...mathResult,
-        Z: mathResult.result !== undefined ? mathResult.result : (mathResult.Z || 0)
+        Z: mathResult.result !== undefined ? mathResult.result : (mathResult.Z || 0),
+        sensitivityReport
       },
       explanation: explanation
     });
@@ -188,42 +457,82 @@ app.post('/api/generate-model', async (req, res) => {
       });
     }
 
-    const systemMessage = `Eres un experto en investigación operativa. Tu tarea es leer la descripción de un problema y extraer el modelo matemático de programación lineal.
+    const systemMessage = `Eres un motor avanzado de parsing matemático para Investigación Operativa. Tu único objetivo es extraer modelos de Programación Lineal de textos en lenguaje natural y devolver un objeto JSON estricto.
 
-DEBES devolver ÚNICAMENTE un objeto JSON válido (sin explicaciones adicionales, sin código markdown, solo JSON crudo) con esta estructura exacta:
+REGLAS MATEMÁTICAS OBLIGATORIAS:
+1. DEBES resolver TODAS las operaciones aritméticas (ej. '68 * 500'), fracciones (ej. '1 de 12') o inecuaciones cruzadas (ej. 'se venden 25 de X por cada 60 de Y' -> '60x - 25y >= 0') INTERNAMENTE antes de escribir el JSON.
+2. El JSON resultante DEBE contener ÚNICAMENTE números crudos (enteros o decimales flotantes) en los coeficientes y RHS.
+3. ESTÁ ESTRICTAMENTE PROHIBIDO incluir strings con operaciones como '68 * 500' en los valores.
+
+REGLA CRÍTICA DE FORMATO JSON:
+El objeto JSON de salida debe contener ÚNICAMENTE valores numéricos crudos y finales en las propiedades de valor. No incluyas explicaciones, comentarios ni bloques de código Markdown (\`\`\`json).
+
+ESTRUCTURA JSON EXACTA REQUERIDA (Ejemplo de plantilla con 2 variables y 2 restricciones):
 {
-  "optimizeType": "max" o "min",
+  "optimizeType": "max",
   "variables": [
-    { "id": "1", "name": "x₁", "coefficient": numero },
-    { "id": "2", "name": "x₂", "coefficient": numero }
+    {
+      "id": "1",
+      "name": "x1",
+      "coefficient": 2000
+    },
+    {
+      "id": "2",
+      "name": "x2",
+      "coefficient": 2800
+    }
   ],
   "constraints": [
     {
       "id": "1",
-      "variables": { "1": numero, "2": numero },
-      "operator": "<=" | ">=" | "=",
-      "rhs": numero
+      "variables": {
+        "1": 1,
+        "2": 1
+      },
+      "operator": "<=",
+      "rhs": 2000
+    },
+    {
+      "id": "2",
+      "variables": {
+        "1": 1,
+        "2": 1
+      },
+      "operator": "<=",
+      "rhs": 1600
     }
   ]
-}
-
-Interpreta:
-- "<=" como "no debe exceder"
-- ">=" como "debe ser al menos"
-- "=" como "debe ser exactamente"`;
+}`;
 
     const chatCompletion = await groq.chat.completions.create({
       messages: [
         { role: 'system', content: systemMessage },
         { role: 'user', content: prompt }
       ],
-      model: 'llama-3.1-8b-instant',
+      model: 'llama-3.3-70b-versatile',
       temperature: 0,
       response_format: { type: 'json_object' }
     });
 
-    const jsonText = chatCompletion.choices[0]?.message?.content;
-    const modelData = JSON.parse(jsonText);
+    const jsonText = chatCompletion.choices[0]?.message?.content || '';
+    
+    // Parseo seguro de JSON
+    let modelData;
+    try {
+      modelData = JSON.parse(jsonText);
+    } catch (parseError) {
+      console.warn('⚠️ Falló parseo directo de JSON, buscando coincidencia en texto...', parseError.message);
+      const match = jsonText.match(/\{[\s\S]*\}/);
+      if (match) {
+        try {
+          modelData = JSON.parse(match[0]);
+        } catch (subParseError) {
+          throw new Error('No se pudo decodificar el formato JSON devuelto por la IA.');
+        }
+      } else {
+        throw new Error('La IA no devolvió un objeto de modelo válido.');
+      }
+    }
 
     res.json({
       success: true,
@@ -232,9 +541,45 @@ Interpreta:
 
   } catch (error) {
     console.error('❌ Error al generar modelo con IA:', error);
+
+    // Intentar recuperar failed_generation si es un error de validación JSON de Groq
+    let failedJson = error.failed_generation || 
+                     (error.error && error.error.error && error.error.error.failed_generation) ||
+                     (error.error && error.error.failed_generation);
+
+    if (failedJson) {
+      console.log('🔄 Detectado failed_generation. Intentando reparar fracciones y expresiones matemáticas...');
+      try {
+        // Reemplazar divisiones/fracciones del tipo 40/60 o 100/60 por números decimales
+        let fixedJson = failedJson.replace(/:\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/g, (match, p1, p2) => {
+          return ": " + (Number(p1) / Number(p2));
+        });
+
+        // Reemplazar multiplicaciones del tipo 68 * 500 por números
+        fixedJson = fixedJson.replace(/:\s*(\d+(?:\.\d+)?)\s*\*\s*(\d+(?:\.\d+)?)/g, (match, p1, p2) => {
+          return ": " + (Number(p1) * Number(p2));
+        });
+
+        const repairedData = JSON.parse(fixedJson);
+        console.log('✅ Reparación automática exitosa!');
+        return res.json({
+          success: true,
+          data: repairedData
+        });
+      } catch (repairError) {
+        console.error('⚠️ No se pudo reparar el JSON fallido:', repairError.message);
+      }
+    }
+
+    let userMessage = 'Error interno al generar el modelo con IA.';
+    if (error.message && (error.message.includes('json_validate_failed') || error.message.includes('validation') || error.message.includes('400') || error.message.includes('Failed to generate'))) {
+      userMessage = 'La IA intentó incluir una operación matemática o un formato inválido en los valores del JSON. Por favor, reescribe el problema especificando los valores numéricos ya resueltos.';
+    } else if (error.message) {
+      userMessage = `Error de IA: ${error.message}`;
+    }
     res.status(500).json({
       success: false,
-      error: 'Error al generar modelo con IA'
+      error: userMessage
     });
   }
 });

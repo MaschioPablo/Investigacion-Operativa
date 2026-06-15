@@ -5,6 +5,55 @@ import zoomPlugin from 'chartjs-plugin-zoom';
 
 Chart.register(zoomPlugin);
 
+function parseInlineFormatting(text: string): React.ReactNode[] | string {
+  const parts = text.split(/\*\*([\s\S]*?)\*\*/g);
+  if (parts.length > 1) {
+    return parts.map((part, i) => i % 2 === 1 ? <strong key={i} className="text-white font-semibold">{part}</strong> : part);
+  }
+  return text;
+}
+
+function renderMarkdownText(text: string) {
+  if (!text) return null;
+  const lines = text.split('\n');
+  
+  return lines.map((line, idx) => {
+    const trimmed = line.trim();
+    if (!trimmed) return <div key={idx} className="h-2" />;
+    
+    // Headers
+    if (trimmed.startsWith('#### ')) {
+      return <h5 key={idx} className="text-sm font-semibold text-emerald-400 mt-3 mb-1.5">{trimmed.replace('#### ', '')}</h5>;
+    }
+    if (trimmed.startsWith('### ')) {
+      return <h4 key={idx} className="text-md font-bold text-emerald-400 mt-4 mb-2">{trimmed.replace('### ', '')}</h4>;
+    }
+    if (trimmed.startsWith('## ')) {
+      return <h3 key={idx} className="text-lg font-bold text-white mt-5 mb-2 border-b border-gray-700/50 pb-1">{trimmed.replace('## ', '')}</h3>;
+    }
+    if (trimmed.startsWith('# ')) {
+      return <h2 key={idx} className="text-xl font-bold text-white mt-6 mb-3">{trimmed.replace('# ', '')}</h2>;
+    }
+    
+    // Bullet lists
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      const content = trimmed.substring(2);
+      return (
+        <ul key={idx} className="list-disc list-inside ml-4 my-1 text-gray-300 text-sm">
+          <li>{parseInlineFormatting(content)}</li>
+        </ul>
+      );
+    }
+    
+    return (
+      <p key={idx} className="text-gray-300 text-sm my-1.5 leading-relaxed">
+        {parseInlineFormatting(trimmed)}
+      </p>
+    );
+  });
+}
+
+
 interface Variable {
   id: string;
   name: string;
@@ -23,7 +72,140 @@ interface SolutionData {
   objectiveValue: number;
   variables: Record<string, number>;
   explanation: string;
+  sensitivityReport?: {
+    objectiveValue: number;
+    variables: Array<{
+      name: string;
+      value: number;
+      reducedCost: number;
+      currentCoef: number;
+      allowableIncrease: number | string;
+      allowableDecrease: number | string;
+    }>;
+    constraints: Array<{
+      name: string;
+      operator: string;
+      slackOrSurplus: number;
+      dualPrice: number;
+      currentRhs: number;
+      allowableIncrease: number | string;
+      allowableDecrease: number | string;
+    }>;
+  };
 }
+
+const calculateChartLimit = (constraints: Constraint[], variables: Variable[], solution: SolutionData) => {
+  const id1 = variables[0]?.id || '1';
+  const id2 = variables[1]?.id || '2';
+  let maxVal = 50; // Default limit
+
+  // Estimate plot limit dynamically based on intercepts
+  constraints.forEach(c => {
+    const ca1 = Number(c.variables[id1]) || 0;
+    const ca2 = Number(c.variables[id2]) || 0;
+    const cb = Number(c.rhs) || 0;
+    
+    if (ca1 > 0 && cb > 0) {
+      maxVal = Math.max(maxVal, cb / ca1);
+    }
+    if (ca2 > 0 && cb > 0) {
+      maxVal = Math.max(maxVal, cb / ca2);
+    }
+  });
+
+  // Also check optimal solution values
+  if (solution.isLoaded && solution.variables) {
+    const solVal1 = Number(solution.variables[id1]) || 0;
+    const solVal2 = Number(solution.variables[id2]) || 0;
+    maxVal = Math.max(maxVal, solVal1, solVal2);
+  }
+
+  return Math.ceil((maxVal * 1.2) / 10) * 10;
+};
+
+const calculateFeasibleVertices = (constraints: Constraint[], variables: Variable[], limitVal: number) => {
+  const id1 = variables[0]?.id || '1';
+  const id2 = variables[1]?.id || '2';
+  const lines = [
+    { a1: 1, a2: 0, b: 0 }, // x1 = 0
+    { a1: 0, a2: 1, b: 0 }, // x2 = 0
+    { a1: 1, a2: 0, b: limitVal }, // x1 = limitVal
+    { a1: 0, a2: 1, b: limitVal }  // x2 = limitVal
+  ];
+
+  constraints.forEach(c => {
+    const ca1 = Number(c.variables[id1]) || 0;
+    const ca2 = Number(c.variables[id2]) || 0;
+    const cb = Number(c.rhs) || 0;
+    if (ca1 !== 0 || ca2 !== 0) {
+      lines.push({ a1: ca1, a2: ca2, b: cb });
+    }
+  });
+
+  const pts: { x: number, y: number }[] = [];
+  const tol = 1e-4;
+
+  // Intersect all pairs of boundary lines
+  for (let i = 0; i < lines.length; i++) {
+    for (let j = i + 1; j < lines.length; j++) {
+      const l1 = lines[i];
+      const l2 = lines[j];
+      
+      const det = l1.a1 * l2.a2 - l2.a1 * l1.a2;
+      if (Math.abs(det) < 1e-9) continue;
+      
+      const x = (l1.b * l2.a2 - l2.b * l1.a2) / det;
+      const y = (l1.a1 * l2.b - l2.a1 * l1.b) / det;
+      
+      // Check if intersection point is within bounds
+      if (x >= -tol && x <= limitVal + tol && y >= -tol && y <= limitVal + tol) {
+        // Check if it satisfies all constraints
+        let isFeasible = true;
+        for (const c of constraints) {
+          const ca1 = Number(c.variables[id1]) || 0;
+          const ca2 = Number(c.variables[id2]) || 0;
+          const cb = Number(c.rhs) || 0;
+          const val = ca1 * x + ca2 * y;
+          
+          if (c.operator === '<=') {
+            if (val > cb + tol) isFeasible = false;
+          } else if (c.operator === '>=') {
+            if (val < cb - tol) isFeasible = false;
+          } else if (c.operator === '=') {
+            if (Math.abs(val - cb) > tol) isFeasible = false;
+          }
+        }
+        if (isFeasible) {
+          pts.push({
+            x: Math.max(0, Math.min(limitVal, x)),
+            y: Math.max(0, Math.min(limitVal, y))
+          });
+        }
+      }
+    }
+  }
+
+  // Deduplicate
+  const uniquePts: { x: number, y: number }[] = [];
+  for (const p of pts) {
+    if (!uniquePts.some(up => Math.hypot(up.x - p.x, up.y - p.y) < 1e-4)) {
+      uniquePts.push(p);
+    }
+  }
+
+  // Sort radially around centroid
+  if (uniquePts.length >= 3) {
+    const cx = uniquePts.reduce((sum, p) => sum + p.x, 0) / uniquePts.length;
+    const cy = uniquePts.reduce((sum, p) => sum + p.y, 0) / uniquePts.length;
+    uniquePts.sort((a, b) => {
+      const angleA = Math.atan2(a.y - cy, a.x - cx);
+      const angleB = Math.atan2(b.y - cy, b.x - cx);
+      return angleA - angleB;
+    });
+  }
+
+  return uniquePts;
+};
 
 export default function ProgramacionLineal() {
   // Tabs state
@@ -61,6 +243,20 @@ export default function ProgramacionLineal() {
       explanation: '',
     };
   });
+
+  // Simulation states
+  const [simulatedCoefX1, setSimulatedCoefX1] = useState<number>(0);
+  const [simulatedCoefX2, setSimulatedCoefX2] = useState<number>(0);
+  const [isSimulating, setIsSimulating] = useState(false);
+
+  // Synchronize simulated coefficients when solution is loaded
+  useEffect(() => {
+    if (solution.isLoaded && variables.length >= 2) {
+      setSimulatedCoefX1(Number(variables[0]?.coefficient) || 0);
+      setSimulatedCoefX2(Number(variables[1]?.coefficient) || 0);
+      setIsSimulating(false);
+    }
+  }, [solution.isLoaded]);
 
   // Persist state
   useEffect(() => {
@@ -100,30 +296,7 @@ export default function ProgramacionLineal() {
         const id1 = variables[0]?.id || '1';
         const id2 = variables[1]?.id || '2';
         
-        let maxVal = 50; // Default limit
-
-        // Estimate plot limit dynamically based on intercepts
-        constraints.forEach(c => {
-          const ca1 = Number(c.variables[id1]) || 0;
-          const ca2 = Number(c.variables[id2]) || 0;
-          const cb = Number(c.rhs) || 0;
-          
-          if (ca1 > 0 && cb > 0) {
-            maxVal = Math.max(maxVal, cb / ca1);
-          }
-          if (ca2 > 0 && cb > 0) {
-            maxVal = Math.max(maxVal, cb / ca2);
-          }
-        });
-
-        // Also check optimal solution values
-        if (solution.isLoaded && solution.variables) {
-          const solVal1 = Number(solution.variables[id1]) || 0;
-          const solVal2 = Number(solution.variables[id2]) || 0;
-          maxVal = Math.max(maxVal, solVal1, solVal2);
-        }
-
-        const limit = Math.ceil((maxVal * 1.2) / 10) * 10; // Dynamic scale rounded up to 10
+        const limit = calculateChartLimit(constraints, variables, solution);
 
         // Helper to intersect line a1*x1 + a2*x2 = b with the boundaries of [0, limit]x[0, limit]
         const getLinePoints = (a1: number, a2: number, b: number, limitVal: number) => {
@@ -175,90 +348,7 @@ export default function ProgramacionLineal() {
           return uniquePts;
         };
 
-        // Algorithm to calculate dynamic vertices of the feasible region
-        const getFeasibleVertices = (limitVal: number) => {
-          const lines = [
-            { a1: 1, a2: 0, b: 0 }, // x1 = 0
-            { a1: 0, a2: 1, b: 0 }, // x2 = 0
-            { a1: 1, a2: 0, b: limitVal }, // x1 = limitVal
-            { a1: 0, a2: 1, b: limitVal }  // x2 = limitVal
-          ];
-
-          constraints.forEach(c => {
-            const ca1 = Number(c.variables[id1]) || 0;
-            const ca2 = Number(c.variables[id2]) || 0;
-            const cb = Number(c.rhs) || 0;
-            if (ca1 !== 0 || ca2 !== 0) {
-              lines.push({ a1: ca1, a2: ca2, b: cb });
-            }
-          });
-
-          const pts: { x: number, y: number }[] = [];
-          const tol = 1e-4;
-
-          // Intersect all pairs of boundary lines
-          for (let i = 0; i < lines.length; i++) {
-            for (let j = i + 1; j < lines.length; j++) {
-              const l1 = lines[i];
-              const l2 = lines[j];
-              
-              const det = l1.a1 * l2.a2 - l2.a1 * l1.a2;
-              if (Math.abs(det) < 1e-9) continue;
-              
-              const x = (l1.b * l2.a2 - l2.b * l1.a2) / det;
-              const y = (l1.a1 * l2.b - l2.a1 * l1.b) / det;
-              
-              // Check if intersection point is within bounds
-              if (x >= -tol && x <= limitVal + tol && y >= -tol && y <= limitVal + tol) {
-                // Check if it satisfies all constraints
-                let isFeasible = true;
-                for (const c of constraints) {
-                  const ca1 = Number(c.variables[id1]) || 0;
-                  const ca2 = Number(c.variables[id2]) || 0;
-                  const cb = Number(c.rhs) || 0;
-                  const val = ca1 * x + ca2 * y;
-                  
-                  if (c.operator === '<=') {
-                    if (val > cb + tol) isFeasible = false;
-                  } else if (c.operator === '>=') {
-                    if (val < cb - tol) isFeasible = false;
-                  } else if (c.operator === '=') {
-                    if (Math.abs(val - cb) > tol) isFeasible = false;
-                  }
-                }
-                if (isFeasible) {
-                  pts.push({
-                    x: Math.max(0, Math.min(limitVal, x)),
-                    y: Math.max(0, Math.min(limitVal, y))
-                  });
-                }
-              }
-            }
-          }
-
-          // Deduplicate
-          const uniquePts: { x: number, y: number }[] = [];
-          for (const p of pts) {
-            if (!uniquePts.some(up => Math.hypot(up.x - p.x, up.y - p.y) < 1e-4)) {
-              uniquePts.push(p);
-            }
-          }
-
-          // Sort radially around centroid
-          if (uniquePts.length >= 3) {
-            const cx = uniquePts.reduce((sum, p) => sum + p.x, 0) / uniquePts.length;
-            const cy = uniquePts.reduce((sum, p) => sum + p.y, 0) / uniquePts.length;
-            uniquePts.sort((a, b) => {
-              const angleA = Math.atan2(a.y - cy, a.x - cx);
-              const angleB = Math.atan2(b.y - cy, b.x - cx);
-              return angleA - angleB;
-            });
-          }
-
-          return uniquePts;
-        };
-
-        const uniquePoints = getFeasibleVertices(limit);
+        const uniquePoints = calculateFeasibleVertices(constraints, variables, limit);
 
         // Connect back to the first point to enclose the polygon in Scatter
         const polygonData = [...uniquePoints];
@@ -315,24 +405,68 @@ export default function ProgramacionLineal() {
           }
         });
 
-        // Add Optimal Solution Point dataset
-        if (solution.isLoaded && solution.variables) {
-          const solX1 = Number(solution.variables[id1]);
-          const solX2 = Number(solution.variables[id2]);
-          if (!isNaN(solX1) && !isNaN(solX2)) {
-            datasets.push({
-              label: 'Solución Óptima',
-              data: [{ x: solX1, y: solX2 }],
-              borderColor: 'rgb(255, 193, 7)',
-              backgroundColor: 'rgb(255, 193, 7)',
-              pointRadius: 10,
-              pointHoverRadius: 12,
-              pointBorderWidth: 3,
-              pointBorderColor: 'rgb(255, 255, 255)',
-              showLine: false,
+        // Determine optimal solution values and objective coefficients
+        let optX1 = Number(solution.variables[id1]) || 0;
+        let optX2 = Number(solution.variables[id2]) || 0;
+        let optZ = solution.objectiveValue;
+        let coef1 = Number(variables[0]?.coefficient) || 0;
+        let coef2 = Number(variables[1]?.coefficient) || 0;
+
+        if (isSimulating) {
+          coef1 = simulatedCoefX1;
+          coef2 = simulatedCoefX2;
+          // Local optimization over existing vertices
+          if (uniquePoints.length > 0) {
+            let bestVal = optimizeType === 'max' ? -Infinity : Infinity;
+            let bestVertex = uniquePoints[0];
+            uniquePoints.forEach(v => {
+              const val = coef1 * v.x + coef2 * v.y;
+              if (optimizeType === 'max') {
+                if (val > bestVal) {
+                  bestVal = val;
+                  bestVertex = v;
+                }
+              } else {
+                if (val < bestVal) {
+                  bestVal = val;
+                  bestVertex = v;
+                }
+              }
             });
+            optX1 = bestVertex.x;
+            optX2 = bestVertex.y;
+            optZ = bestVal;
           }
         }
+
+        // Add Objective Function (Z) line dataset
+        const objLinePoints = getLinePoints(coef1, coef2, optZ, limit);
+        if (objLinePoints.length > 0) {
+          datasets.push({
+            label: `Función Objetivo: ${coef1.toFixed(1)}${variables[0]?.name || 'x₁'} + ${coef2.toFixed(1)}${variables[1]?.name || 'x₂'} = ${optZ.toFixed(2)}`,
+            data: objLinePoints,
+            borderColor: 'rgba(59, 130, 246, 0.9)',
+            borderWidth: 3,
+            borderDash: [6, 4],
+            fill: false,
+            tension: 0,
+            pointRadius: 0,
+            showLine: true,
+          });
+        }
+
+        // Add Optimal Solution Point dataset
+        datasets.push({
+          label: isSimulating ? 'Solución Óptima (Simulada)' : 'Solución Óptima',
+          data: [{ x: optX1, y: optX2 }],
+          borderColor: isSimulating ? 'rgb(239, 68, 68)' : 'rgb(255, 193, 7)',
+          backgroundColor: isSimulating ? 'rgb(239, 68, 68)' : 'rgb(255, 193, 7)',
+          pointRadius: 10,
+          pointHoverRadius: 12,
+          pointBorderWidth: 3,
+          pointBorderColor: 'rgb(255, 255, 255)',
+          showLine: false,
+        });
 
         chartInstanceRef.current = new Chart(ctx, {
           type: 'scatter',
@@ -343,7 +477,7 @@ export default function ProgramacionLineal() {
             responsive: true,
             maintainAspectRatio: true,
             animation: {
-              duration: 500,
+              duration: isSimulating ? 0 : 500, // No delay during interactive sliders
             },
             plugins: {
               legend: {
@@ -393,8 +527,23 @@ export default function ProgramacionLineal() {
                   color: 'rgb(156, 163, 175)',
                   font: { size: 11 },
                 },
+                border: {
+                  color: 'rgba(255, 255, 255, 0.8)',
+                  width: 3
+                },
                 grid: {
-                  color: 'rgba(107, 114, 128, 0.2)',
+                  color: (context: any) => {
+                    if (context.tick && context.tick.value === 0) {
+                      return 'rgba(255, 255, 255, 0.8)'; // Highlight axis
+                    }
+                    return 'rgba(107, 114, 128, 0.2)';
+                  },
+                  lineWidth: (context: any) => {
+                    if (context.tick && context.tick.value === 0) {
+                      return 3;
+                    }
+                    return 1;
+                  }
                 },
               },
               y: {
@@ -410,8 +559,23 @@ export default function ProgramacionLineal() {
                   color: 'rgb(156, 163, 175)',
                   font: { size: 11 },
                 },
+                border: {
+                  color: 'rgba(255, 255, 255, 0.8)',
+                  width: 3
+                },
                 grid: {
-                  color: 'rgba(107, 114, 128, 0.2)',
+                  color: (context: any) => {
+                    if (context.tick && context.tick.value === 0) {
+                      return 'rgba(255, 255, 255, 0.8)'; // Highlight axis
+                    }
+                    return 'rgba(107, 114, 128, 0.2)';
+                  },
+                  lineWidth: (context: any) => {
+                    if (context.tick && context.tick.value === 0) {
+                      return 3;
+                    }
+                    return 1;
+                  }
                 },
               },
             },
@@ -425,7 +589,7 @@ export default function ProgramacionLineal() {
         chartInstanceRef.current.destroy();
       }
     };
-  }, [solution]);
+  }, [solution, simulatedCoefX1, simulatedCoefX2, isSimulating]);
 
   // Handlers
   const handleAddVariable = () => {
@@ -510,12 +674,13 @@ export default function ProgramacionLineal() {
           isLoaded: true,
           objectiveValue: data.data.result !== undefined ? data.data.result : (data.data.Z || 0),
           variables: Object.keys(data.data)
-            .filter(key => key !== 'Z' && key !== 'feasible' && key !== 'result' && key !== 'bounded')
+            .filter(key => key !== 'Z' && key !== 'feasible' && key !== 'result' && key !== 'bounded' && key !== 'sensitivityReport')
             .reduce((acc, key) => {
               acc[key] = data.data[key];
               return acc;
             }, {} as Record<string, number>),
           explanation: data.explanation || 'Solución óptima calculada.',
+          sensitivityReport: data.data.sensitivityReport
         });
       } else {
         throw new Error(data.error || 'Error desconocido');
@@ -549,7 +714,8 @@ export default function ProgramacionLineal() {
       });
 
       if (!response.ok) {
-        throw new Error('Error al generar modelo');
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || 'Error al generar modelo');
       }
 
       const data = await response.json();
@@ -561,17 +727,128 @@ export default function ProgramacionLineal() {
         setConstraints(data.data.constraints);
         setActiveTab('manual');
         setAiPrompt('');
+
+        // Resolver inmediatamente y de forma automática
+        const payload = {
+          optimizeType: data.data.optimizeType,
+          variables: data.data.variables.map((v: any) => ({
+            id: v.id,
+            name: v.name,
+            coefficient: v.coefficient === '' ? 0 : Number(v.coefficient),
+          })),
+          constraints: data.data.constraints.map((c: any) => {
+            const vars: Record<string, number> = {};
+            Object.keys(c.variables).forEach(vid => {
+              vars[vid] = c.variables[vid] === '' ? 0 : Number(c.variables[vid]);
+            });
+            return {
+              id: c.id,
+              variables: vars,
+              operator: c.operator,
+              rhs: c.rhs === '' ? 0 : Number(c.rhs),
+            };
+          }),
+        };
+
+        const solveResponse = await fetch('http://localhost:3000/api/optimize', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+
+        if (!solveResponse.ok) {
+          const errorData = await solveResponse.json().catch(() => ({}));
+          throw new Error(errorData.error || 'Error al resolver el problema automáticamente');
+        }
+
+        const solveData = await solveResponse.json();
+        if (solveData.success && solveData.data) {
+          setSolution({
+            isLoaded: true,
+            objectiveValue: solveData.data.result !== undefined ? solveData.data.result : (solveData.data.Z || 0),
+            variables: Object.keys(solveData.data)
+              .filter(key => key !== 'Z' && key !== 'feasible' && key !== 'result' && key !== 'bounded' && key !== 'sensitivityReport')
+              .reduce((acc, key) => {
+                acc[key] = solveData.data[key];
+                return acc;
+              }, {} as Record<string, number>),
+            explanation: solveData.explanation || 'Solución óptima calculada.',
+            sensitivityReport: solveData.data.sensitivityReport
+          });
+        }
       } else {
         throw new Error('No se pudo generar el modelo');
       }
     } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : 'Error al generar modelo';
+      const errorMsg = err instanceof Error ? err.message : 'Error al generar/resolver el modelo';
       setError(errorMsg);
       console.error('❌ Error:', err);
     } finally {
       setIsLoading(false);
     }
   };
+
+  // Reiniciar el modelo a valores vacíos/cero
+  const handleResetModel = () => {
+    setOptimizeType('max');
+    const defaultVariables: Variable[] = [
+      { id: '1', name: 'x₁', coefficient: '' },
+      { id: '2', name: 'x₂', coefficient: '' },
+    ];
+    setVariables(defaultVariables);
+    setConstraints([
+      { id: '1', variables: { '1': '', '2': '' }, operator: '<=', rhs: '' },
+      { id: '2', variables: { '1': '', '2': '' }, operator: '<=', rhs: '' },
+    ]);
+    setSolution({
+      isLoaded: false,
+      objectiveValue: 0,
+      variables: {},
+      explanation: '',
+    });
+    setAiPrompt('');
+    setError(null);
+    setIsSimulating(false);
+    
+    // Limpiar localStorage
+    localStorage.removeItem('lp_optimizeType');
+    localStorage.removeItem('lp_variables');
+    localStorage.removeItem('lp_constraints');
+    localStorage.removeItem('lp_solution');
+  };
+
+  // Calculate simulated values for the UI
+  let currentSimulatedZ = solution.objectiveValue;
+  let simulatedX1 = solution.variables[variables[0]?.id || '1'] || 0;
+  let simulatedX2 = solution.variables[variables[1]?.id || '2'] || 0;
+
+  if (isSimulating && variables.length >= 2) {
+    const limit = calculateChartLimit(constraints, variables, solution);
+    const vertices = calculateFeasibleVertices(constraints, variables, limit);
+    if (vertices.length > 0) {
+      let bestVal = optimizeType === 'max' ? -Infinity : Infinity;
+      let bestVertex = vertices[0];
+      vertices.forEach(v => {
+        const val = simulatedCoefX1 * v.x + simulatedCoefX2 * v.y;
+        if (optimizeType === 'max') {
+          if (val > bestVal) {
+            bestVal = val;
+            bestVertex = v;
+          }
+        } else {
+          if (val < bestVal) {
+            bestVal = val;
+            bestVertex = v;
+          }
+        }
+      });
+      simulatedX1 = bestVertex.x;
+      simulatedX2 = bestVertex.y;
+      currentSimulatedZ = bestVal;
+    }
+  }
 
   return (
     <div className="max-w-7xl mx-auto">
@@ -589,9 +866,21 @@ export default function ProgramacionLineal() {
       )}
 
       {/* Main Grid Layout */}
-      <div className="grid grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* LEFT PANEL - INPUTS (5 columns) */}
-        <div className="col-span-5">
+        <div className="col-span-1 lg:col-span-5">
+          <div className="mb-4 flex items-center justify-between">
+            <span className="text-xs text-gray-400 font-semibold uppercase tracking-wider">
+              {activeTab === 'ai' ? 'Asistente Inteligente' : 'Entrada Manual'}
+            </span>
+            <button
+              onClick={handleResetModel}
+              className="text-xs text-red-400 hover:text-red-300 transition-all duration-200 flex items-center gap-1 font-semibold bg-red-500/10 hover:bg-red-500/20 px-3 py-1 rounded-lg border border-red-500/20 shadow-sm"
+            >
+              Reiniciar a 0
+            </button>
+          </div>
+
           {/* Tabs */}
           <div className="mb-6 flex gap-2 p-1 bg-gray-800/30 backdrop-blur-md rounded-xl border border-gray-700/50">
             <button
@@ -822,9 +1111,9 @@ export default function ProgramacionLineal() {
         </div>
 
         {/* RIGHT PANEL - RESULTS (7 columns) */}
-        <div className="col-span-7 space-y-6">
+        <div className="col-span-1 lg:col-span-7 space-y-6">
           {/* KPI Cards */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Valor Óptimo */}
             <div className="p-6 bg-gray-800/50 border border-gray-700/50 rounded-xl">
               <p className="text-gray-400 text-xs font-medium uppercase mb-3">Valor Óptimo (Z)</p>
@@ -835,7 +1124,7 @@ export default function ProgramacionLineal() {
                 </div>
               ) : solution.isLoaded ? (
                 <div className="space-y-1">
-                  <p className="text-4xl font-bold text-emerald-400 font-mono">
+                  <p className="text-2xl sm:text-3xl lg:text-4xl font-bold text-emerald-400 font-mono break-all">
                     {solution.objectiveValue.toFixed(2)}
                   </p>
                   <p className="text-xs text-gray-500">Solución óptima encontrada</p>
@@ -852,7 +1141,7 @@ export default function ProgramacionLineal() {
             <div className="p-6 bg-gray-800/50 border border-gray-700/50 rounded-xl">
               <p className="text-gray-400 text-xs font-medium uppercase mb-3">Tipo de Optimización</p>
               <div className="space-y-1">
-                <p className="text-3xl font-bold text-indigo-400 uppercase">{optimizeType}</p>
+                <p className="text-2xl sm:text-3xl font-bold text-indigo-400 uppercase">{optimizeType}</p>
                 <p className="text-xs text-gray-500">
                   Objetivo: {optimizeType === 'max' ? 'Maximizar' : 'Minimizar'}
                 </p>
@@ -864,7 +1153,7 @@ export default function ProgramacionLineal() {
           {solution.isLoaded && (
             <div className="p-6 bg-gray-800/50 border border-gray-700/50 rounded-xl">
               <h3 className="text-sm font-semibold text-white mb-4">Valores Óptimos de Variables</h3>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {variables.map((variable) => (
                   <div key={variable.id} className="p-4 bg-gray-900/30 rounded-lg border border-gray-700/30">
                     <p className="text-gray-400 text-xs mb-1">{variable.name}</p>
@@ -877,14 +1166,80 @@ export default function ProgramacionLineal() {
             </div>
           )}
 
-          {/* Explanation Panel */}
-          {solution.isLoaded && solution.explanation && (
-            <div className="p-6 bg-gray-800/50 border border-gray-700/50 rounded-xl">
-              <h3 className="text-sm font-semibold text-white mb-3 flex items-center gap-2">
-                <Zap size={16} className="text-emerald-400" />
-                Análisis de Solución (IA)
-              </h3>
-              <p className="text-gray-300 text-sm leading-relaxed">{solution.explanation}</p>
+          {/* Simulación Dinámica Card */}
+          {solution.isLoaded && variables.length >= 2 && (
+            <div className="p-6 bg-gray-800/50 border border-gray-700/50 rounded-xl space-y-4">
+              <div className="flex justify-between items-center">
+                <h3 className="text-sm font-semibold text-white">Simulación Dinámica</h3>
+                {isSimulating && (
+                  <button
+                    onClick={() => {
+                      setSimulatedCoefX1(Number(variables[0]?.coefficient) || 0);
+                      setSimulatedCoefX2(Number(variables[1]?.coefficient) || 0);
+                      setIsSimulating(false);
+                    }}
+                    className="text-xs text-red-400 hover:text-red-300 hover:bg-red-500/10 px-2.5 py-1 rounded-md transition font-medium"
+                  >
+                    Restablecer
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                {/* Variable X1 Slider */}
+                <div className="space-y-2">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-gray-400 font-medium">Coeficiente {variables[0]?.name || 'x₁'}</span>
+                    <span className="text-emerald-400 font-mono font-semibold">{simulatedCoefX1.toFixed(0)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max={Math.max((Number(variables[0]?.coefficient) || 100) * 3, 100)}
+                    step="1"
+                    value={simulatedCoefX1}
+                    onChange={(e) => {
+                      setSimulatedCoefX1(Number(e.target.value));
+                      setIsSimulating(true);
+                    }}
+                    className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                  />
+                </div>
+
+                {/* Variable X2 Slider */}
+                <div className="space-y-2">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-gray-400 font-medium">Coeficiente {variables[1]?.name || 'x₂'}</span>
+                    <span className="text-emerald-400 font-mono font-semibold">{simulatedCoefX2.toFixed(0)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max={Math.max((Number(variables[1]?.coefficient) || 100) * 3, 100)}
+                    step="1"
+                    value={simulatedCoefX2}
+                    onChange={(e) => {
+                      setSimulatedCoefX2(Number(e.target.value));
+                      setIsSimulating(true);
+                    }}
+                    className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {/* KPI Simulado */}
+              {isSimulating && (
+                <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-lg flex items-center justify-between">
+                  <div>
+                    <span className="text-xs text-emerald-400 font-medium">Nuevo Valor de Z Simulado</span>
+                    <p className="text-2xl font-bold text-white font-mono">{currentSimulatedZ.toFixed(2)}</p>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-xs text-gray-400">Coordenadas óptimas simuladas</span>
+                    <p className="text-sm text-gray-300 font-mono">({simulatedX1.toFixed(2)}, {simulatedX2.toFixed(2)})</p>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -912,6 +1267,155 @@ export default function ProgramacionLineal() {
               </div>
             )}
           </div>
+
+          {/* Sensitivity Report Panel */}
+          {solution.isLoaded && solution.sensitivityReport && (
+            <div className="p-6 bg-gray-800/50 border border-gray-700/50 rounded-xl space-y-6">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2 border-b border-gray-700/50 pb-3">
+                <Settings size={16} className="text-indigo-400" />
+                Reporte de Sensibilidad (Rangos y Precios Sombra)
+              </h3>
+
+              {/* Variables Sensitivity Table */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Análisis de Variables (Coeficientes)</h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-gray-700/50 text-gray-400 font-medium">
+                        <th className="py-2">Variable</th>
+                        <th className="py-2 text-right">Valor Óptimo</th>
+                        <th className="py-2 text-right">Coef. Actual</th>
+                        <th className="py-2 text-right">Costo Reducido</th>
+                        <th className="py-2 text-right">Incremento Perm.</th>
+                        <th className="py-2 text-right">Decremento Perm.</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-800/30 text-gray-300 font-mono">
+                      {solution.sensitivityReport.variables.map((v) => (
+                        <tr key={v.name} className="hover:bg-gray-900/10">
+                          <td className="py-2.5 font-sans font-medium text-white">{variables.find(item => item.id === v.name)?.name || v.name}</td>
+                          <td className="py-2.5 text-right">{v.value.toFixed(2)}</td>
+                          <td className="py-2.5 text-right">{v.currentCoef.toFixed(2)}</td>
+                          <td className="py-2.5 text-right text-indigo-400">{v.reducedCost.toFixed(2)}</td>
+                          <td className="py-2.5 text-right text-emerald-400">
+                            {typeof v.allowableIncrease === 'number' ? v.allowableIncrease.toFixed(2) : v.allowableIncrease}
+                          </td>
+                          <td className="py-2.5 text-right text-red-400">
+                            {typeof v.allowableDecrease === 'number' ? v.allowableDecrease.toFixed(2) : v.allowableDecrease}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Constraints Sensitivity Table */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Análisis de Restricciones (RHS)</h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-gray-700/50 text-gray-400 font-medium">
+                        <th className="py-2">Restricción</th>
+                        <th className="py-2 text-right">RHS Actual</th>
+                        <th className="py-2 text-right">Holgura/Exceso</th>
+                        <th className="py-2 text-right">Precio Sombra</th>
+                        <th className="py-2 text-right">Incremento Perm.</th>
+                        <th className="py-2 text-right">Decremento Perm.</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-800/30 text-gray-300 font-mono">
+                      {solution.sensitivityReport.constraints.map((c) => (
+                        <tr key={c.name} className="hover:bg-gray-900/10">
+                          <td className="py-2.5 font-sans font-medium text-white">{c.name}</td>
+                          <td className="py-2.5 text-right">{c.currentRhs.toFixed(2)}</td>
+                          <td className="py-2.5 text-right">{c.slackOrSurplus.toFixed(2)}</td>
+                          <td className="py-2.5 text-right text-indigo-400">{c.dualPrice.toFixed(2)}</td>
+                          <td className="py-2.5 text-right text-emerald-400">
+                            {typeof c.allowableIncrease === 'number' ? c.allowableIncrease.toFixed(2) : c.allowableIncrease}
+                          </td>
+                          <td className="py-2.5 text-right text-red-400">
+                            {typeof c.allowableDecrease === 'number' ? c.allowableDecrease.toFixed(2) : c.allowableDecrease}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Explanation Panel */}
+          {solution.isLoaded && solution.explanation && (
+            <div className="p-6 bg-gray-800/50 border border-gray-700/50 rounded-xl space-y-3">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2 border-b border-gray-700/50 pb-3">
+                <Zap size={16} className="text-emerald-400" />
+                Análisis de Solución (IA)
+              </h3>
+              <div className="max-h-96 overflow-y-auto pr-2 custom-scrollbar">
+                {renderMarkdownText(solution.explanation)}
+              </div>
+            </div>
+          )}
+
+          {/* Radar de Sensibilidad Card */}
+          {solution.isLoaded && solution.sensitivityReport && (
+            <div className="p-6 bg-gray-800/50 border border-gray-700/50 rounded-xl space-y-4">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2 border-b border-gray-700/50 pb-3">
+                <Settings size={16} className="text-indigo-400" />
+                Radar de Sensibilidad (Holguras y Precios Sombra)
+              </h3>
+              <div className="space-y-4">
+                {solution.sensitivityReport.constraints.map((c) => {
+                  const isAgotado = c.slackOrSurplus === 0;
+                  const usagePercent = c.currentRhs > 0 ? Math.min(100, Math.max(0, ((c.currentRhs - c.slackOrSurplus) / c.currentRhs) * 100)) : 100;
+                  
+                  return (
+                    <div key={c.name} className="p-4 bg-gray-900/30 rounded-lg border border-gray-700/30 space-y-2">
+                      <div className="flex justify-between items-center flex-wrap gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white text-sm">{c.name}</span>
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                            isAgotado 
+                              ? 'bg-red-500/10 text-red-400 border border-red-500/20' 
+                              : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                          }`}>
+                            {isAgotado ? 'Agotado (Activo)' : 'Holgura (Inactivo)'}
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono text-gray-400">
+                          Uso: {usagePercent.toFixed(0)}%
+                        </span>
+                      </div>
+                      
+                      {/* Progress Bar */}
+                      <div className="w-full bg-gray-800 rounded-full h-2">
+                        <div
+                          className={`h-2 rounded-full transition-all duration-500 ${
+                            isAgotado ? 'bg-gradient-to-r from-red-500 to-amber-500' : 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                          }`}
+                          style={{ width: `${usagePercent}%` }}
+                        />
+                      </div>
+
+                      <div className="flex justify-between items-center text-xs text-gray-400 pt-1">
+                        <span>
+                          {isAgotado 
+                            ? `Precio Sombra: $${c.dualPrice.toFixed(2)}` 
+                            : `Sobran: ${c.slackOrSurplus.toFixed(2)} unidades`
+                          }
+                        </span>
+                        <span>RHS: {c.currentRhs.toFixed(2)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
