@@ -688,6 +688,117 @@ app.post('/api/network-solve', async (req, res) => {
   }
 });
 
+/**
+ * Endpoint POST /api/inventory-solve
+ * Resuelve el modelo EOQ (Lote Económico de Compra) y genera análisis estratégico con Groq
+ */
+app.post('/api/inventory-solve', async (req, res) => {
+  try {
+    const { demand, setupCost, holdingCost, unitCost, leadTime } = req.body;
+
+    // Validación
+    if (demand === undefined || setupCost === undefined || holdingCost === undefined) {
+      return res.status(400).json({
+        success: false,
+        error: 'Campos requeridos: demand, setupCost, holdingCost'
+      });
+    }
+
+    const D = Number(demand);
+    const S = Number(setupCost);
+    const H = Number(holdingCost);
+    const C = Number(unitCost || 0);
+    const L = Number(leadTime || 0);
+
+    if (D <= 0 || S <= 0 || H <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'La demanda, costo de pedido y costo de mantenimiento deben ser mayores que cero.'
+      });
+    }
+
+    // Cálculos EOQ
+    const eoq = Math.sqrt((2 * D * S) / H);
+    const annualOrders = D / eoq;
+    const timeBetweenOrdersYears = eoq / D;
+    const timeBetweenOrdersDays = timeBetweenOrdersYears * 365;
+    
+    const annualHoldingCost = (eoq / 2) * H;
+    const annualSetupCost = (D / eoq) * S;
+    const annualProductCost = D * C;
+    const totalCost = annualHoldingCost + annualSetupCost + annualProductCost;
+    const reorderPoint = (D / 365) * L;
+
+    const results = {
+      eoq,
+      annualOrders,
+      timeBetweenOrdersYears,
+      timeBetweenOrdersDays,
+      annualHoldingCost,
+      annualSetupCost,
+      annualProductCost,
+      totalCost,
+      reorderPoint,
+      inputs: { demand: D, setupCost: S, holdingCost: H, unitCost: C, leadTime: L }
+    };
+
+    // Generar explicación con Groq
+    let explanation = 'Cálculos de EOQ completados correctamente.';
+    try {
+      const systemPrompt = `Eres un Consultor Senior en Gestión de Operaciones e Inventarios. El usuario te proporcionará los resultados del cálculo del Lote Óptimo (EOQ) y los costos de inventario. Tu tarea es redactar un informe de consultoría exhaustivo y estructurado en formato Markdown, explicando absolutamente todo el desarrollo.
+Tu respuesta DEBE contener obligatoriamente estas 4 secciones:
+
+Lógica del Modelado de Inventarios: Explica de manera conceptual por qué el modelo EOQ balancea el costo de realizar pedidos con el costo de mantener inventario y por qué es clave en la optimización logística.
+
+Definición de Variables y Parámetros: Detalla los parámetros ingresados (Demanda, Costo de Compra, Costo de Pedido y Costo de Almacenamiento), explicando su significado en la cadena de suministro del mundo real.
+
+Análisis de Resultados (EOQ): Explica el lote óptimo calculado, cuántos pedidos se deben realizar al año, el tiempo óptimo entre pedidos y el punto de reorden. Interpreta estos números como decisiones operativas claras.
+
+Análisis de Sensibilidad y Decisiones: Explica cómo impacta si las condiciones cambian (ej. qué pasa si los costos de almacenamiento suben, o si el proveedor ofrece descuentos por cantidad, o si hay demoras en el lead time). Da recomendaciones para reducir costos y mejorar el flujo de caja.`;
+
+      const payloadJson = JSON.stringify({
+        inputs: results.inputs,
+        eoq: results.eoq.toFixed(2),
+        annualOrders: results.annualOrders.toFixed(2),
+        timeBetweenOrdersDays: results.timeBetweenOrdersDays.toFixed(1),
+        annualHoldingCost: results.annualHoldingCost.toFixed(2),
+        annualSetupCost: results.annualSetupCost.toFixed(2),
+        annualProductCost: results.annualProductCost.toFixed(2),
+        totalCost: results.totalCost.toFixed(2),
+        reorderPoint: results.reorderPoint.toFixed(2)
+      });
+
+      const response = await groq.chat.completions.create({
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: payloadJson }
+        ],
+        model: 'llama-3.3-70b-versatile',
+        temperature: 0.3,
+        max_tokens: 1500
+      });
+
+      explanation = response.choices[0]?.message?.content || explanation;
+    } catch (groqError) {
+      console.warn('⚠️ Error al generar explicación de inventarios con Groq:', groqError.message);
+      explanation = 'Cálculos de EOQ completados. (Explicación de IA no disponible en este momento)';
+    }
+
+    res.json({
+      success: true,
+      data: results,
+      explanation
+    });
+
+  } catch (error) {
+    console.error('❌ Error al resolver modelo de inventario:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message || 'Error interno al procesar el modelo de inventario'
+    });
+  }
+});
+
 // Endpoint de salud
 app.get('/api/health', (req, res) => {
   res.json({
@@ -702,5 +813,6 @@ app.listen(port, () => {
   console.log(`✅ Servidor ejecutándose en http://localhost:${port}`);
   console.log(`📝 POST /api/optimize - Resolver problemas de PL`);
   console.log(`🤖 POST /api/generate-model - Generar modelo desde texto`);
+  console.log(`📦 POST /api/inventory-solve - Resolver modelo de inventarios (EOQ)`);
   console.log(`❤️  GET /api/health - Estado del servidor`);
 });

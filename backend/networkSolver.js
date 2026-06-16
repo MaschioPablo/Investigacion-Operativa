@@ -460,22 +460,80 @@ export function solveCPM(nodes, edges) {
     }
   });
 
+  // --- ENCONTRAR TODAS LAS RUTAS CRÍTICAS ---
+  const startEvents = nodes.filter(n => !edges.some(e => e.to === n.id)).map(n => n.id);
+  if (startEvents.length === 0) {
+    nodes.filter(n => TE[n.id] === 0).forEach(n => startEvents.push(n.id));
+  }
+
+  const criticalPaths = [];
+  const currentPath = [];
+
+  function findPaths(u) {
+    currentPath.push(u);
+    const outgoingCritical = edges.filter(e => e.from === u && criticalEdges.includes(e.id));
+    if (outgoingCritical.length === 0) {
+      if (TE[u] === projectDuration) {
+        criticalPaths.push([...currentPath]);
+      }
+    } else {
+      outgoingCritical.forEach(e => {
+        findPaths(e.to);
+      });
+    }
+    currentPath.pop();
+  }
+
+  startEvents.forEach(start => {
+    if (eventSlack[start] === 0) {
+      findPaths(start);
+    }
+  });
+
+  // --- TABLA DE ACTIVIDADES Y CLASIFICACIÓN ---
+  const criticalActivitiesList = [];
+  const nonCriticalActivitiesList = [];
+  const activityTableLines = [];
+
+  edges.forEach(e => {
+    const w = Number(e.weight) || 0;
+    const es = TE[e.from];
+    const ef = es + w;
+    const lf = TL[e.to];
+    const ls = lf - w;
+    const slack = lf - ef;
+    const isCritical = criticalEdges.includes(e.id);
+    
+    const activityInfo = `Actividad "${e.from} -> ${e.to}" (Duración: ${w}, Holgura: ${slack.toFixed(1)})`;
+    if (isCritical) {
+      criticalActivitiesList.push(activityInfo);
+    } else {
+      nonCriticalActivitiesList.push(activityInfo);
+    }
+
+    activityTableLines.push(
+      `  ${(e.from + '->' + e.to).padEnd(10)} | ${w.toString().padEnd(8)} | ${es.toString().padEnd(4)} | ${ef.toString().padEnd(4)} | ${ls.toString().padEnd(4)} | ${lf.toString().padEnd(4)} | ${slack.toFixed(1).padEnd(7)} | ${isCritical ? 'SÍ' : 'NO'}`
+    );
+  });
+
   // Formatear detalles
   const lines = [
     `Duración total del proyecto: ${projectDuration} unidades de tiempo.\n`,
-    `Tiempos de ocurrencia de Sucesos (Nodos):`,
-    `Nodo | T. Early (TE) | T. Late (TL) | Holgura`
+    `=== TODAS LAS RUTAS CRÍTICAS ===`,
+    ...criticalPaths.map((path, idx) => `Ruta ${idx + 1}: ${path.join(' -> ')}`),
+    `\n=== ACTIVIDADES CRÍTICAS ===`,
+    ...(criticalActivitiesList.length > 0 ? criticalActivitiesList.map(a => `- ${a}`) : ['Ninguna']),
+    `\n=== ACTIVIDADES NO CRÍTICAS ===`,
+    ...(nonCriticalActivitiesList.length > 0 ? nonCriticalActivitiesList.map(a => `- ${a}`) : ['Ninguna']),
+    `\n=== TABLA DE ACTIVIDADES ===`,
+    `Actividad  | Duración | ES   | EF   | LS   | LF   | Holgura | Crítica`,
+    `-----------|----------|------|------|------|------|---------|--------`,
+    ...activityTableLines,
+    `\n=== TIEMPOS DE SUCESOS (NODOS) ===`,
+    `Nodo | T. Early (TE) | T. Late (TL) | Holgura`,
+    `-----|---------------|--------------|---------`,
+    ...nodes.map(n => `  ${n.id.padEnd(3)}| ${TE[n.id].toString().padEnd(14)}| ${TL[n.id].toString().padEnd(12)}| ${eventSlack[n.id]}`)
   ];
-  nodes.forEach(n => {
-    lines.push(`  ${n.id.padEnd(4)}| ${TE[n.id].toString().padEnd(12)}| ${TL[n.id].toString().padEnd(12)}| ${eventSlack[n.id]}`);
-  });
-
-  lines.push(`\nActividades Críticas Identificadas:`);
-  edges.forEach(e => {
-    if (criticalEdges.includes(e.id)) {
-      lines.push(`- Actividad "${e.from} -> ${e.to}" (Duración: ${e.weight})`);
-    }
-  });
 
   return {
     success: true,

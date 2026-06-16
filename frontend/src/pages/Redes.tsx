@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Network } from 'vis-network';
 import { DataSet } from 'vis-data';
 import { Play, RotateCcw, Plus, Trash2, HelpCircle, Network as NetIcon, ArrowRight } from 'lucide-react';
+import ExportButton from '../components/ExportButton';
+import { exportToPDF } from '../utils/pdfExport';
 
 interface NodeItem {
   id: string;
@@ -25,26 +27,12 @@ export default function Redes() {
   // Graph state in React
   const [nodes, setNodes] = useState<NodeItem[]>(() => {
     const saved = localStorage.getItem('net_nodes');
-    return saved ? JSON.parse(saved) : [
-      { id: '1', label: '1' },
-      { id: '2', label: '2' },
-      { id: '3', label: '3' },
-      { id: '4', label: '4' },
-      { id: '5', label: '5' },
-    ];
+    return saved ? JSON.parse(saved) : [];
   });
 
   const [edges, setEdges] = useState<EdgeItem[]>(() => {
     const saved = localStorage.getItem('net_edges');
-    return saved ? JSON.parse(saved) : [
-      { id: 'e1', from: '1', to: '2', weight: '3', directed: false },
-      { id: 'e2', from: '1', to: '3', weight: '5', directed: false },
-      { id: 'e3', from: '2', to: '3', weight: '9', directed: false },
-      { id: 'e4', from: '2', to: '4', weight: '3', directed: false },
-      { id: 'e5', from: '3', to: '4', weight: '5', directed: false },
-      { id: 'e6', from: '3', to: '5', weight: '3', directed: false },
-      { id: 'e7', from: '4', to: '5', weight: '6', directed: false },
-    ];
+    return saved ? JSON.parse(saved) : [];
   });
 
   // Form states
@@ -353,6 +341,61 @@ export default function Redes() {
     }
   };
 
+  const handleExportPDF = async () => {
+    if (!resultDetails || resultTitle === 'Esperando resolución...') return;
+
+    // Split resultDetails by IA separator
+    const detailsParts = resultDetails.split('=== ANÁLISIS DE NEGOCIO (IA) ===');
+    const mathDetails = detailsParts[0]?.trim() || '';
+    const aiExplanation = detailsParts[1]?.trim() || 'Análisis no disponible.';
+
+    // Model parameters (nodes + edges)
+    const modelRows: string[][] = [];
+    modelRows.push(['Nodos del Grafo', nodes.map(n => n.label).join(', ')]);
+    edges.forEach((e, idx) => {
+      modelRows.push([
+        `Conexión ${idx + 1} (${e.from} a ${e.to})`,
+        `Origen: ${e.from} | Destino: ${e.to} | Peso: ${e.weight} | Dirigido: ${e.directed ? 'Sí' : 'No'}`
+      ]);
+    });
+
+    // KPI Cards
+    const cards = [
+      { label: 'Algoritmo Aplicado', value: algorithm.toUpperCase() },
+      { label: 'Resolución de Red', value: resultTitle }
+    ];
+
+    // Math details table rows
+    const detailsLines = mathDetails.split('\n').filter(line => line.trim().length > 0);
+    const rows = detailsLines.map(line => {
+      const parts = line.split(':');
+      if (parts.length > 1) {
+        return [parts[0].trim(), parts.slice(1).join(':').trim()];
+      }
+      return [line.trim(), ''];
+    });
+
+    const canvas = containerRef.current?.querySelector('canvas');
+
+    await exportToPDF({
+      title: 'Reporte de Redes y Grafos',
+      moduleName: `Análisis de Redes y Grafos (${algorithm.toUpperCase()})`,
+      modelDefinition: {
+        headers: ['Parámetro del Grafo', 'Detalle Técnico'],
+        rows: modelRows
+      },
+      chartCanvas: canvas,
+      results: {
+        cards,
+        table: rows.length > 0 ? {
+          headers: ['Etapa / Concepto', 'Detalle del Cálculo'],
+          rows
+        } : undefined
+      },
+      aiAnalysis: aiExplanation
+    });
+  };
+
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       {/* Header */}
@@ -376,10 +419,19 @@ export default function Redes() {
           
           {/* Node and Edge management panel */}
           <div className="p-6 bg-gray-800/40 border border-gray-700/50 backdrop-blur-md rounded-xl space-y-6">
-            <h3 className="text-base font-semibold text-white flex items-center gap-2">
-              <NetIcon className="text-emerald-400 w-5 h-5" />
-              Construcción del Grafo
-            </h3>
+            <div className="flex items-center justify-between pb-2 border-b border-gray-700/30">
+              <h3 className="text-base font-semibold text-white flex items-center gap-2">
+                <NetIcon className="text-emerald-400 w-5 h-5" />
+                Construcción del Grafo
+              </h3>
+              <button
+                onClick={handleClearGraph}
+                className="text-xs text-slate-400 hover:text-red-400 transition-all duration-300 flex items-center gap-1.5 font-medium bg-gray-800/40 hover:bg-red-500/10 px-3 py-1.5 rounded-lg border border-gray-700/50 hover:border-red-500/30 shadow-md backdrop-blur-sm group"
+              >
+                <RotateCcw size={13} className="group-hover:-rotate-45 transition-transform duration-300" />
+                Reiniciar a 0
+              </button>
+            </div>
 
             {/* Add Node */}
             <div className="space-y-2">
@@ -637,7 +689,12 @@ export default function Redes() {
 
           {/* Results dashboard panel */}
           <div className="p-6 bg-gray-800/40 border border-gray-700/50 backdrop-blur-md rounded-xl space-y-4">
-            <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wider">Resultados del Algoritmo</h3>
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-gray-700/30 pb-3">
+              <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wider">Resultados del Algoritmo</h3>
+              {resultTitle !== 'Esperando resolución...' && (
+                <ExportButton onExport={handleExportPDF} className="py-1.5 px-3 text-xs rounded-lg" />
+              )}
+            </div>
             
             <div className="p-4 bg-gray-900/40 border border-gray-800 rounded-lg space-y-2">
               <span className="text-xxs uppercase tracking-wider text-gray-500 font-semibold">Valor Resuelto</span>

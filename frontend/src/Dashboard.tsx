@@ -1,7 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
-import { LineChart, Settings, Plus, Zap, Loader } from 'lucide-react';
+import { LineChart, Settings, Plus, Zap, Loader, RotateCcw } from 'lucide-react';
 import Chart from 'chart.js/auto';
 import zoomPlugin from 'chartjs-plugin-zoom';
+import ExportButton from './components/ExportButton';
+import { exportToPDF } from './utils/pdfExport';
 
 Chart.register(zoomPlugin);
 
@@ -850,6 +852,77 @@ export default function ProgramacionLineal() {
     }
   }
 
+  const handleExportPDF = async () => {
+    if (!solution.isLoaded) return;
+    
+    // Build model definition table rows
+    const modelRows: string[][] = [
+      ['Función Objetivo', `${optimizeType === 'max' ? 'Maximizar' : 'Minimizar'} Z = ` + variables.map(v => `${v.coefficient || 0}${v.name}`).join(' + ')]
+    ];
+    constraints.forEach((c, idx) => {
+      const expr = variables.map(v => {
+        const coef = c.variables[v.id];
+        return `${coef === '' ? 0 : coef}${v.name}`;
+      }).join(' + ');
+      modelRows.push([`Restricción ${idx + 1}`, `${expr} ${c.operator} ${c.rhs}`]);
+    });
+
+    // Build KPI cards
+    const cards = [
+      { label: 'Valor Óptimo Z', value: solution.objectiveValue.toFixed(2) },
+      { label: 'Tipo', value: optimizeType.toUpperCase() }
+    ];
+    variables.forEach(v => {
+      cards.push({
+        label: `Variable ${v.name}`,
+        value: (solution.variables[v.id] || 0).toFixed(2)
+      });
+    });
+
+    // Build results table from sensitivity report if available
+    let tableData: any = undefined;
+    if (solution.sensitivityReport) {
+      const rows: string[][] = [];
+      solution.sensitivityReport.variables.forEach(v => {
+        const originalVar = variables.find(item => item.id === v.name);
+        const name = originalVar ? originalVar.name : v.name;
+        rows.push([
+          `Variable ${name}`,
+          `Valor: ${v.value.toFixed(2)}`,
+          `Costo Reducido: ${v.reducedCost.toFixed(2)}`,
+          `Coef. Actual: ${v.currentCoef.toFixed(2)}`
+        ]);
+      });
+      solution.sensitivityReport.constraints.forEach(c => {
+        rows.push([
+          `Restricción ${c.name}`,
+          `Holgura: ${c.slackOrSurplus.toFixed(2)}`,
+          `Precio Sombra: $${c.dualPrice.toFixed(2)}`,
+          `RHS Actual: ${c.currentRhs.toFixed(2)}`
+        ]);
+      });
+      tableData = {
+        headers: ['Componente', 'Valor / Holgura', 'Precio Sombra / Costo Red.', 'Límite Actual'],
+        rows
+      };
+    }
+
+    await exportToPDF({
+      title: 'Reporte de Optimización Lineal',
+      moduleName: 'Programación Lineal',
+      modelDefinition: {
+        headers: ['Componente del Modelo', 'Definición Matemática'],
+        rows: modelRows
+      },
+      chartCanvas: chartRef.current,
+      results: {
+        cards,
+        table: tableData
+      },
+      aiAnalysis: solution.explanation
+    });
+  };
+
   return (
     <div className="max-w-7xl mx-auto">
       {/* Header */}
@@ -875,8 +948,9 @@ export default function ProgramacionLineal() {
             </span>
             <button
               onClick={handleResetModel}
-              className="text-xs text-red-400 hover:text-red-300 transition-all duration-200 flex items-center gap-1 font-semibold bg-red-500/10 hover:bg-red-500/20 px-3 py-1 rounded-lg border border-red-500/20 shadow-sm"
+              className="text-xs text-slate-400 hover:text-red-400 transition-all duration-300 flex items-center gap-1.5 font-medium bg-gray-800/40 hover:bg-red-500/10 px-3 py-1.5 rounded-lg border border-gray-700/50 hover:border-red-500/30 shadow-md backdrop-blur-sm group"
             >
+              <RotateCcw size={13} className="group-hover:-rotate-45 transition-transform duration-300" />
               Reiniciar a 0
             </button>
           </div>
@@ -1112,6 +1186,16 @@ export default function ProgramacionLineal() {
 
         {/* RIGHT PANEL - RESULTS (7 columns) */}
         <div className="col-span-1 lg:col-span-7 space-y-6">
+          {solution.isLoaded && (
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-gray-800/30 p-4 rounded-xl border border-gray-700/50 gap-4 animate-in fade-in">
+              <div>
+                <h3 className="text-base font-semibold text-white">Análisis de Solución</h3>
+                <p className="text-xs text-gray-400">Generá y descargá el reporte ejecutivo formal de optimización</p>
+              </div>
+              <ExportButton onExport={handleExportPDF} />
+            </div>
+          )}
+
           {/* KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Valor Óptimo */}
