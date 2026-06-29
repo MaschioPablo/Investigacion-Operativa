@@ -11,6 +11,8 @@ import {
   solveCPM,
   solvePERT
 } from './networkSolver.js';
+import { handleReplenishmentOrchestration } from './supplyOrchestrator.js';
+
 
 // Cargar variables de entorno
 dotenv.config();
@@ -718,19 +720,24 @@ app.post('/api/inventory-solve', async (req, res) => {
     }
 
     // Cálculos EOQ
+    const opDays = Number(req.body.operatingDays || 365);
     const eoq = Math.sqrt((2 * D * S) / H);
     const annualOrders = D / eoq;
     const timeBetweenOrdersYears = eoq / D;
-    const timeBetweenOrdersDays = timeBetweenOrdersYears * 365;
+    const timeBetweenOrdersDays = timeBetweenOrdersYears * opDays;
     
-    const annualHoldingCost = (eoq / 2) * H;
+    const averageInventory = eoq / 2;
+    const maxInventory = eoq;
+    const annualHoldingCost = averageInventory * H;
     const annualSetupCost = (D / eoq) * S;
     const annualProductCost = D * C;
     const totalCost = annualHoldingCost + annualSetupCost + annualProductCost;
-    const reorderPoint = (D / 365) * L;
+    const reorderPoint = (D / opDays) * L;
 
     const results = {
       eoq,
+      averageInventory,
+      maxInventory,
       annualOrders,
       timeBetweenOrdersYears,
       timeBetweenOrdersDays,
@@ -739,7 +746,7 @@ app.post('/api/inventory-solve', async (req, res) => {
       annualProductCost,
       totalCost,
       reorderPoint,
-      inputs: { demand: D, setupCost: S, holdingCost: H, unitCost: C, leadTime: L }
+      inputs: { demand: D, setupCost: S, holdingCost: H, unitCost: C, leadTime: L, operatingDays: opDays }
     };
 
     // Generar explicación con Groq
@@ -752,13 +759,15 @@ Lógica del Modelado de Inventarios: Explica de manera conceptual por qué el mo
 
 Definición de Variables y Parámetros: Detalla los parámetros ingresados (Demanda, Costo de Compra, Costo de Pedido y Costo de Almacenamiento), explicando su significado en la cadena de suministro del mundo real.
 
-Análisis de Resultados (EOQ): Explica el lote óptimo calculado, cuántos pedidos se deben realizar al año, el tiempo óptimo entre pedidos y el punto de reorden. Interpreta estos números como decisiones operativas claras.
+Análisis de Resultados (EOQ): Explica el lote óptimo calculado (${results.eoq.toFixed(2)} unidades), el inventario promedio (${results.averageInventory.toFixed(2)} u), inventario máximo (${results.maxInventory.toFixed(2)} u), cuántos pedidos se deben realizar al año (${results.annualOrders.toFixed(2)}), el tiempo óptimo entre pedidos (${results.timeBetweenOrdersDays.toFixed(1)} días) y el punto de reorden (${results.reorderPoint.toFixed(2)} u). Interpreta estos números como decisiones operativas claras.
 
 Análisis de Sensibilidad y Decisiones: Explica cómo impacta si las condiciones cambian (ej. qué pasa si los costos de almacenamiento suben, o si el proveedor ofrece descuentos por cantidad, o si hay demoras en el lead time). Da recomendaciones para reducir costos y mejorar el flujo de caja.`;
 
       const payloadJson = JSON.stringify({
         inputs: results.inputs,
         eoq: results.eoq.toFixed(2),
+        averageInventory: results.averageInventory.toFixed(2),
+        maxInventory: results.maxInventory.toFixed(2),
         annualOrders: results.annualOrders.toFixed(2),
         timeBetweenOrdersDays: results.timeBetweenOrdersDays.toFixed(1),
         annualHoldingCost: results.annualHoldingCost.toFixed(2),
@@ -799,8 +808,353 @@ Análisis de Sensibilidad y Decisiones: Explica cómo impacta si las condiciones
   }
 });
 
+/**
+ * Endpoint POST /api/inventory-extended-solve
+ * Procesa modelos ampliados: EOQ con Descuentos, EPQ, Faltantes Planeados, Probabilístico y Revisión Periódica
+ */
+app.post('/api/inventory-extended-solve', async (req, res) => {
+  try {
+    const { modelType, params } = req.body;
+    if (!modelType || !params) {
+      return res.status(400).json({ success: false, error: 'Se requiere modelType y params' });
+    }
+
+    let results = {};
+    let systemPrompt = '';
+
+    if (modelType === 'QUANTITY_DISCOUNT') {
+      const { demand, setupCost, holdingCostType, holdingCost, holdingCostRate, tiers, operatingDays } = params;
+      const D = Number(demand);
+      const S = Number(setupCost);
+      const opDays = Number(operatingDays || 365);
+
+      if (!tiers || tiers.length === 0) {
+        return res.status(400).json({ success: false, error: 'Debe ingresar al menos un rango de descuento.' });
+      }
+
+      const evaluatedTiers = (tiers || []).map((tier, idx) => {
+        const C = Number(tier.unitPrice);
+        const minQ = Number(tier.minQty || 1);
+        const maxQ = tier.maxQty === '' || tier.maxQty === undefined || tier.maxQty === null || tier.maxQty === 'Infinity' || tier.maxQty === Infinity ? Infinity : Number(tier.maxQty);
+
+        let H = Number(holdingCost || 0);
+        if (holdingCostType === 'PERCENTAGE') {
+          const rate = Number(holdingCostRate || 0.20);
+          H = rate * C;
+        }
+
+        if (H <= 0) H = 0.0001; // prevent division by zero
+
+        const rawEoq = Math.sqrt((2 * D * S) / H);
+        
+        let isFeasible = false;
+        let actualQ = rawEoq;
+        let feasibilityStatus = 'Factible';
+
+        if (rawEoq >= minQ && rawEoq <= maxQ) {
+          isFeasible = true;
+          actualQ = rawEoq;
+          feasibilityStatus = 'Sí';
+        } else if (rawEoq < minQ) {
+          isFeasible = false;
+          actualQ = minQ;
+          feasibilityStatus = `Ajustado a ${minQ}`;
+        } else {
+          isFeasible = false;
+          actualQ = maxQ;
+          feasibilityStatus = `Ajustado a ${maxQ}`;
+        }
+
+        const annualHoldingCost = (actualQ / 2) * H;
+        const annualSetupCost = (D / actualQ) * S;
+        const annualProductCost = D * C;
+        const totalCost = annualHoldingCost + annualSetupCost + annualProductCost;
+
+        return {
+          rangeLabel: `${minQ} - ${maxQ === Infinity ? '∞' : maxQ}`,
+          minQty: minQ,
+          maxQty: maxQ,
+          unitPrice: C,
+          holdingCostApplied: H,
+          rawEoq,
+          actualQ,
+          isFeasible,
+          feasibilityStatus,
+          annualHoldingCost,
+          annualSetupCost,
+          annualProductCost,
+          totalCost
+        };
+      });
+
+      let bestTier = evaluatedTiers[0];
+      evaluatedTiers.forEach(t => {
+        if (t.totalCost < bestTier.totalCost) bestTier = t;
+      });
+
+      const reorderPoint = (D / opDays) * Number(params.leadTimeDays || 0);
+
+      results = { evaluatedTiers, bestTier, reorderPoint, eoq: bestTier.actualQ, totalCost: bestTier.totalCost };
+      systemPrompt = `Eres un Consultor Senior en Logística y Compras. Analiza los resultados del modelo de EOQ con Descuentos por Cantidad. Explica en detalle por qué el lote óptimo final de ${bestTier.actualQ.toFixed(2)} unidades (Rango ${bestTier.rangeLabel}) minimiza el costo total acumulado ($${bestTier.totalCost.toFixed(2)}) comparando el costo de oportunidad del inventario vs el descuento unitario.`;
+    
+    } else if (modelType === 'EPQ') {
+      const { demand, setupCost, holdingCost, unitCost, leadTimeDays, annualProductionRate, dailyProductionRate, operatingDays } = params;
+      const D = Number(demand);
+      const S = Number(setupCost);
+      const H = Number(holdingCost);
+      const C = Number(unitCost || 0);
+      const L = Number(leadTimeDays || 0);
+      const opDays = Number(operatingDays || 365);
+
+      const d_rate = D / opDays;
+      let p_rate = dailyProductionRate ? Number(dailyProductionRate) : (annualProductionRate ? Number(annualProductionRate) / opDays : 0);
+      if (p_rate <= 0 && annualProductionRate) {
+        p_rate = Number(annualProductionRate) / opDays;
+      }
+
+      if (p_rate <= d_rate) {
+        return res.status(400).json({ success: false, error: `La tasa de producción diaria (p = ${p_rate.toFixed(2)}) debe ser estrictamente mayor a la demanda diaria (d = ${d_rate.toFixed(2)}).` });
+      }
+
+      const productionFactor = 1 - (d_rate / p_rate); // (1 - d/p)
+      const epq = Math.sqrt((2 * D * S) / (H * productionFactor));
+      const maxInventory = epq * productionFactor;
+      const averageInventory = maxInventory / 2;
+
+      const annualRuns = D / epq;
+      const productionPhaseDays = epq / p_rate; // tp
+      const demandOnlyPhaseDays = maxInventory / d_rate; // td
+      const cycleTimeDays = epq / d_rate; // T en días
+
+      const annualSetupCost = annualRuns * S;
+      const annualHoldingCost = averageInventory * H;
+      const annualProductCost = D * C;
+      const totalCost = annualSetupCost + annualHoldingCost + annualProductCost;
+      const reorderPoint = d_rate * L;
+
+      results = {
+        epq,
+        maxInventory,
+        averageInventory,
+        productionFactor,
+        annualRuns,
+        productionPhaseDays,
+        demandOnlyPhaseDays,
+        cycleTimeDays,
+        annualSetupCost,
+        annualHoldingCost,
+        annualProductCost,
+        totalCost,
+        reorderPoint,
+        d_rate,
+        p_rate
+      };
+
+      systemPrompt = `Eres un Consultor Senior en Gestión de Operaciones de Fabricación. Analiza este modelo EPQ (Lote Económico de Producción). Explica cómo la producción gradual a una tasa diaria p de ${p_rate.toFixed(2)} u/día frente a una demanda d de ${d_rate.toFixed(2)} u/día reduce el inventario máximo acumulado a ${maxInventory.toFixed(2)} unidades debido al factor de ajuste de producción (1 - d/p = ${productionFactor.toFixed(4)}). Detalla las fases del ciclo de dientes de sierra: fase de producción tp (${productionPhaseDays.toFixed(1)} días) y fase de agotamiento td (${demandOnlyPhaseDays.toFixed(1)} días).`;
+
+    } else if (modelType === 'BACKORDER') {
+      const { demand, setupCost, holdingCost, unitCost, leadTimeDays, backorderCostPerUnitYear, operatingDays } = params;
+      const D = Number(demand);
+      const S = Number(setupCost);
+      const H = Number(holdingCost);
+      const C = Number(unitCost || 0);
+      const Cb = Number(backorderCostPerUnitYear);
+      const L = Number(leadTimeDays || 0);
+      const opDays = Number(operatingDays || 365);
+
+      const d_rate = D / opDays;
+
+      const q_star = Math.sqrt(((2 * D * S) / H) * ((H + Cb) / Cb));
+      const maxBackorder = q_star * (H / (H + Cb)); // S* o B*
+      const maxInventory = q_star - maxBackorder; // Imax
+
+      const annualOrders = D / q_star;
+      const timeWithStockDays = maxInventory / d_rate; // t1
+      const timeInBackorderDays = maxBackorder / d_rate; // t2
+      const cycleTimeDays = q_star / d_rate; // T en días
+
+      const annualSetupCost = annualOrders * S;
+      const annualHoldingCost = ((maxInventory * maxInventory) / (2 * q_star)) * H;
+      const annualBackorderCost = ((maxBackorder * maxBackorder) / (2 * q_star)) * Cb;
+      const annualProductCost = D * C;
+      const totalCost = annualSetupCost + annualHoldingCost + annualBackorderCost + annualProductCost;
+      const reorderPoint = d_rate * L;
+
+      results = {
+        q_star,
+        maxBackorder,
+        maxInventory,
+        annualOrders,
+        timeWithStockDays,
+        timeInBackorderDays,
+        cycleTimeDays,
+        annualSetupCost,
+        annualHoldingCost,
+        annualBackorderCost,
+        annualProductCost,
+        totalCost,
+        reorderPoint
+      };
+
+      systemPrompt = `Eres un Consultor Senior en Supply Chain. Analiza este modelo de EOQ con Faltantes Planeados (Pedidos Atrasados). Explica por qué tolerar un máximo de ${maxBackorder.toFixed(2)} unidades en escasez (S*) genera ahorros logísticos reduciendo el inventario máximo a ${maxInventory.toFixed(2)} u. Detalla el ciclo operacional: t1 (${timeWithStockDays.toFixed(1)} días con stock disponible) y t2 (${timeInBackorderDays.toFixed(1)} días en espera de reposición).`;
+
+    } else if (modelType === 'PROBABILISTIC') {
+      const { demand, setupCost, holdingCost, unitCost, leadTimeDays, stdDevDemandDaily, stdDevLeadTimeDays, serviceLevelPercent } = params;
+      const D = Number(demand);
+      const S = Number(setupCost);
+      const H = Number(holdingCost);
+      const C = Number(unitCost || 0);
+      const L = Number(leadTimeDays || 0);
+      const sigD = Number(stdDevDemandDaily || 0);
+      const sigL = Number(stdDevLeadTimeDays || 0);
+      const sl = Number(serviceLevelPercent || 95);
+
+      const d_daily = D / 365;
+      const eoq = Math.sqrt((2 * D * S) / H);
+      
+      let Z = 1.645;
+      if (sl >= 99) Z = 2.33;
+      else if (sl >= 98) Z = 2.05;
+      else if (sl >= 95) Z = 1.645;
+      else if (sl >= 90) Z = 1.28;
+
+      const combinedStdDev = Math.sqrt(L * (sigD * sigD) + (d_daily * d_daily) * (sigL * sigL));
+      const safetyStock = Z * combinedStdDev;
+      const reorderPoint = (d_daily * L) + safetyStock;
+
+      const annualHoldingCost = ((eoq / 2) + safetyStock) * H;
+      const annualSetupCost = (D / eoq) * S;
+      const annualProductCost = D * C;
+      const totalCost = annualHoldingCost + annualSetupCost + annualProductCost;
+
+      results = { eoq, safetyStock, reorderPoint, combinedStdDev, Z, annualHoldingCost, annualSetupCost, annualProductCost, totalCost };
+      systemPrompt = `Eres un Consultor Senior en Logística y Control de Inventarios Estocásticos. Analiza este modelo de Punto de Reorden Probabilístico con Nivel de Servicio del ${sl}%. Explica el rol vital del Stock de Seguridad (${safetyStock.toFixed(2)} unidades) para proteger la operación ante fluctuaciones de la demanda o demoras en el lead time.`;
+
+    } else if (modelType === 'PERIODIC_REVIEW') {
+      const { reviewPeriodDays, leadTimeDays, meanDemandReviewPlusLead, stdDevReviewPlusLead, onHandStock, unitCost, holdingCostRate, serviceLevelPercent } = params;
+      const T = Number(reviewPeriodDays);
+      const L = Number(leadTimeDays);
+      const mu = Number(meanDemandReviewPlusLead);
+      const sigma = Number(stdDevReviewPlusLead);
+      const H_stock = Number(onHandStock || 0);
+      const sl = Number(serviceLevelPercent || 99);
+
+      let Z = 2.33;
+      if (sl >= 99) Z = 2.33;
+      else if (sl >= 95) Z = 1.645;
+      else if (sl >= 90) Z = 1.28;
+
+      const targetReplenishmentLevel = mu + (Z * sigma); // M
+      const orderQuantity = Math.max(0, targetReplenishmentLevel - H_stock); // Q = M - H
+      const safetyStock = Z * sigma;
+
+      results = { targetReplenishmentLevel, orderQuantity, safetyStock, Z, reviewPeriodDays: T, leadTimeDays: L, onHandStock: H_stock };
+      systemPrompt = `Eres un Consultor Senior en Gestión de Inventarios de Revisión Periódica. Explica el funcionamiento de la reposición hasta el Nivel Blanco M (${targetReplenishmentLevel.toFixed(2)} u) al cabo del ciclo de ${T} días. Explica por qué se deben pedir exactamente ${orderQuantity.toFixed(2)} unidades dado el inventario disponible actual de ${H_stock} u.`;
+    }
+
+    let explanation = 'Cálculo del modelo ampliado completado.';
+    try {
+      const response = await groq.chat.completions.create({
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: JSON.stringify(results) }
+        ],
+        model: 'llama-3.3-70b-versatile',
+        temperature: 0.3,
+        max_tokens: 1000
+      });
+      explanation = response.choices[0]?.message?.content || explanation;
+    } catch (gErr) {
+      console.warn('⚠️ Error al generar explicación con Groq:', gErr.message);
+    }
+
+    res.json({ success: true, data: results, explanation });
+  } catch (error) {
+    console.error('❌ Error en /api/inventory-extended-solve:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * Endpoint POST /api/inventory-abc-xyz
+ * Clasifica una lista de SKUs en la Matriz 3x3 ABC/XYZ
+ */
+app.post('/api/inventory-abc-xyz', async (req, res) => {
+  try {
+    const { items } = req.body; // Array de { sku, name, annualDemand, unitCost, dailyDemandStdDev }
+    if (!items || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, error: 'Se requiere un arreglo de items de inventario.' });
+    }
+
+    // 1. Calcular Valor Anual (D * C) y Coeficiente de Variación CV
+    let totalAnnualValue = 0;
+    const processed = items.map(item => {
+      const D = Number(item.annualDemand || 0);
+      const C = Number(item.unitCost || 0);
+      const annualValue = D * C;
+      totalAnnualValue += annualValue;
+
+      const dailyDemand = D / 365;
+      const stdDev = Number(item.dailyDemandStdDev || (dailyDemand * 0.25));
+      const cv = dailyDemand > 0 ? (stdDev / dailyDemand) : 0;
+
+      return { ...item, annualValue, cv };
+    });
+
+    // 2. Ordenar por Valor Anual Decreciente para Clasificación ABC
+    processed.sort((a, b) => b.annualValue - a.annualValue);
+
+    let cumulativeValue = 0;
+    const classified = processed.map(item => {
+      cumulativeValue += item.annualValue;
+      const cumulativeValuePercent = totalAnnualValue > 0 ? (cumulativeValue / totalAnnualValue) * 100 : 0;
+
+      let abcClass = 'C';
+      if (cumulativeValuePercent <= 80) abcClass = 'A';
+      else if (cumulativeValuePercent <= 95) abcClass = 'B';
+
+      let xyzClass = 'X';
+      if (item.cv > 0.5) xyzClass = 'Z';
+      else if (item.cv > 0.2) xyzClass = 'Y';
+
+      let recommendedPolicy = 'Revisión periódica básica y stock mínimo';
+      if (abcClass === 'A' && xyzClass === 'X') recommendedPolicy = 'Control continuo JIT con reposición EOQ estricta.';
+      else if (abcClass === 'A' && xyzClass === 'Z') recommendedPolicy = 'Control estricto con amortiguadores Min/Max e inspección frecuente.';
+      else if (abcClass === 'B') recommendedPolicy = 'Revisión periódica quincenal con Stock de Seguridad moderado.';
+
+      return {
+        ...item,
+        cumulativeValuePercent: Number(cumulativeValuePercent.toFixed(2)),
+        abcClass,
+        xyzClass,
+        recommendedPolicy
+      };
+    });
+
+    res.json({ success: true, data: { classified, totalAnnualValue } });
+  } catch (error) {
+    console.error('❌ Error en /api/inventory-abc-xyz:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * Endpoint POST /api/orchestrate-replenishment
+ * Ejecuta la orquestación de red (Dijkstra) y genera el borrador de PO con la IA prescriptiva
+ */
+app.post('/api/orchestrate-replenishment', async (req, res) => {
+  try {
+    const poDraft = await handleReplenishmentOrchestration(groq, req.body);
+    res.json({ success: true, data: poDraft });
+  } catch (error) {
+    console.error('❌ Error en /api/orchestrate-replenishment:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // Endpoint de salud
 app.get('/api/health', (req, res) => {
+
   res.json({
     status: 'ok',
     message: 'Backend de Solver Pro activo',
