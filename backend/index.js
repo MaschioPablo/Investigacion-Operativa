@@ -646,7 +646,16 @@ app.post('/api/network-solve', async (req, res) => {
     // Generar explicación con Groq si está disponible
     let explanation = 'Resultados del algoritmo de redes calculados correctamente.';
     try {
-      const systemPrompt = `Eres un consultor experto en Investigación Operativa de redes y grafos. Analiza este resultado matemático de un algoritmo de grafos (${algorithm}). Redacta un solo párrafo claro, premium y profesional explicando a la gerencia qué significa este resultado, la ruta óptima o las holguras identificadas para la toma de decisiones empresariales. No uses formato Markdown, solo texto plano.`;
+      const systemPrompt = `Eres un consultor experto en Investigación Operativa de redes y grafos.
+Analiza este resultado matemático de un algoritmo de grafos (${algorithm}).
+Redacta un informe ejecutivo extenso, representativo y muy detallado para la gerencia sobre qué significa este resultado, la ruta/red óptima identificada y las implicaciones para la toma de decisiones empresariales.
+Divide tu análisis claramente en las siguientes 3 secciones en formato de texto plano (sin usar formato Markdown ni caracteres como asteriscos para los títulos, solo texto limpio):
+
+1. INTERPRETACIÓN TÉCNICA Y LOGÍSTICA: Explica detalladamente el recorrido, los nodos involucrados, los pasos/aristas del resultado y el costo o flujo final.
+2. IMPACTO EN LA OPERACIÓN Y EL NEGOCIO: Describe de qué manera impacta este resultado en la eficiencia empresarial, la reducción de costos logísticos, la gestión de tiempos y la capacidad del sistema.
+3. RECOMENDACIÓN ESTRATÉGICA: Aporta sugerencias accionables y de alto nivel gerencial para optimizar la red de distribución o la toma de decisiones del negocio basándote en este análisis.
+
+IMPORTANTE: En el JSON recibido, 'pathEdges' contiene identificadores (IDs) internos de las aristas (los cuales son marcas de tiempo numéricas grandes). NO confundas estos IDs con los costos o pesos de los pasos. Consulta el campo 'details' para conocer los costos reales de cada paso y el costo acumulado total.`;
       
       const payloadJson = JSON.stringify({
         algorithm,
@@ -663,7 +672,7 @@ app.post('/api/network-solve', async (req, res) => {
         ],
         model: 'llama-3.1-8b-instant',
         temperature: 0.3,
-        max_tokens: 300
+        max_tokens: 1000
       });
 
       explanation = response.choices[0]?.message?.content || explanation;
@@ -712,7 +721,7 @@ app.post('/api/inventory-solve', async (req, res) => {
     const S = Number(setupCost);
     const H = Number(holdingCost);
     const C = Number(unitCost || 0);
-    const L = Number(leadTime || 0);
+    const L = Number(leadTime !== undefined ? leadTime : (req.body.leadTimeDays || 0));
 
     if (D <= 0 || S <= 0 || H <= 0) {
       return res.status(400).json({
