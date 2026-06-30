@@ -4,6 +4,7 @@ import Chart from 'chart.js/auto';
 import zoomPlugin from 'chartjs-plugin-zoom';
 import ExportButton from './components/ExportButton';
 import { exportToPDF } from './utils/pdfExport';
+import { API_BASE } from './config';
 
 Chart.register(zoomPlugin);
 
@@ -656,7 +657,7 @@ export default function ProgramacionLineal() {
       };
 
       // Enviar petición al backend
-      const response = await fetch('http://localhost:3000/api/optimize', {
+      const response = await fetch(`${API_BASE}/api/optimize`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -707,7 +708,7 @@ export default function ProgramacionLineal() {
     setError(null);
 
     try {
-      const response = await fetch('http://localhost:3000/api/generate-model', {
+      const response = await fetch(`${API_BASE}/api/generate-model`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -752,7 +753,7 @@ export default function ProgramacionLineal() {
           }),
         };
 
-        const solveResponse = await fetch('http://localhost:3000/api/optimize', {
+        const solveResponse = await fetch(`${API_BASE}/api/optimize`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
