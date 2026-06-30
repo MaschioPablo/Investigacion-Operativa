@@ -1,5 +1,6 @@
 import { Network } from 'vis-network';
 import { DataSet } from 'vis-data';
+import { API_BASE } from './config';
 
 interface GraphNode {
     id: string;
@@ -242,7 +243,7 @@ export class NetworkApp {
         }
 
         try {
-            const response = await fetch('http://localhost:3000/api/network-solve', {
+            const response = await fetch(`${API_BASE}/api/network-solve`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

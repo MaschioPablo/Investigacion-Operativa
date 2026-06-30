@@ -1,5 +1,6 @@
 import Chart from 'chart.js/auto';
 import { NetworkApp } from './networks';
+import { API_BASE } from './config';
 
 interface Constraint {
     id: string;
@@ -107,7 +108,7 @@ class OptimizerApp {
                 aiBtn.setAttribute('disabled', 'true');
                 
                 try {
-                    const response = await fetch('http://localhost:3000/api/generate-model', {
+                    const response = await fetch(`${API_BASE}/api/generate-model`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ prompt })
@@ -227,7 +228,7 @@ class OptimizerApp {
             const zEl = document.getElementById('opt-z');
             if(zEl) zEl.innerText = "Calculando...";
 
-            const response = await fetch('http://localhost:3000/api/optimize', {
+            const response = await fetch(`${API_BASE}/api/optimize`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(this.state)

@@ -4,6 +4,7 @@ import { DataSet } from 'vis-data';
 import { Play, RotateCcw, Plus, Trash2, HelpCircle, Network as NetIcon, ArrowRight } from 'lucide-react';
 import ExportButton from '../components/ExportButton';
 import { exportToPDF } from '../utils/pdfExport';
+import { API_BASE } from '../config';
 
 interface NodeItem {
   id: string;
@@ -304,7 +305,7 @@ export default function Redes() {
         directed: e.directed,
       }));
 
-      const response = await fetch('http://localhost:3000/api/network-solve', {
+      const response = await fetch(`${API_BASE}/api/network-solve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

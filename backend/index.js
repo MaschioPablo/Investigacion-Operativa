@@ -3,6 +3,8 @@ import cors from 'cors';
 import solver from 'javascript-lp-solver';
 import Groq from 'groq-sdk';
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import {
   solveDijkstra,
   solveKruskal,
@@ -1160,6 +1162,17 @@ app.get('/api/health', (req, res) => {
     message: 'Backend de Solver Pro activo',
     timestamp: new Date().toISOString()
   });
+});
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Servir archivos estáticos del frontend
+app.use(express.static(path.join(__dirname, '../frontend/dist')));
+
+// Cualquier ruta que no sea de la API sirve el index.html del frontend
+app.get('*', (req, res) => {
+  res.sendFile(path.join(__dirname, '../frontend/dist/index.html'));
 });
 
 // Iniciar servidor

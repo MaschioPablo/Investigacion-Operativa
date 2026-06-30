@@ -3,6 +3,7 @@ import { Settings, Zap, Loader, Package, Truck, ShieldAlert, Activity, Award, Fi
 import Chart from 'chart.js/auto';
 import ExportButton from '../components/ExportButton';
 import { exportToPDF } from '../utils/pdfExport';
+import { API_BASE } from '../config';
 import type { InventoryModelType, EOQParams, QuantityDiscountParams, EPQParams, BackorderParams, ProbabilisticParams, PeriodicReviewParams, ABCXYZItemInput, ABCXYZItemResult, PurchaseOrderDraft } from '../types/supplyChain';
 import ExecutivePODecisionPanel from '../components/ExecutivePODecisionPanel';
 
@@ -280,7 +281,7 @@ export default function Inventario() {
         payload = { items: abcItems };
       }
 
-      const response = await fetch(`http://localhost:3000${endpoint}`, {
+      const response = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -343,7 +344,7 @@ export default function Inventario() {
   const handleTriggerOrchestration = async () => {
     setIsOrchestrating(true);
     try {
-      const response = await fetch('http://localhost:3000/api/orchestrate-replenishment', {
+      const response = await fetch(`${API_BASE}/api/orchestrate-replenishment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
