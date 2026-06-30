@@ -60,25 +60,38 @@ export function solveDijkstra(nodes, edges, source, target) {
 
     const pathNodes = [];
     const pathEdges = [];
+    const pathSteps = [];
     let curr = target;
     while (curr !== source) {
       pathNodes.push(curr);
       const edgeId = parentEdge[curr];
       if (edgeId) pathEdges.push(edgeId);
-      curr = parent[curr];
+      
+      const prev = parent[curr];
+      const edge = adj[prev]?.find(e => e.to === curr && e.id === edgeId);
+      if (edge) {
+        pathSteps.push({ from: prev, to: curr, weight: edge.weight });
+      }
+      
+      curr = prev;
     }
     pathNodes.push(source);
     pathNodes.reverse();
     pathEdges.reverse();
+    pathSteps.reverse();
+
+    const stepsStr = pathSteps.map(s => `- ${s.from} a ${s.to} (costo: ${s.weight})`).join('\n');
 
     return {
       success: true,
       title: `Camino Mínimo (Dijkstra): Costo = ${dist[target]}`,
       details: `Ruta óptima encontrada de ${source} a ${target}:\n` +
         `Camino: ${pathNodes.join(' -> ')}\n` +
+        `Pasos intermedios:\n${stepsStr}\n` +
         `Costo acumulado: ${dist[target]}`,
       pathNodes,
       pathEdges,
+      pathSteps,
       color: '#10b981' // Green
     };
   }
